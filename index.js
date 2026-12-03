@@ -1001,9 +1001,19 @@ if (id?.startsWith("genre-")) {
         ]);
         const wantedExternalIds = new Set(relatedKkphim.flatMap(movie => [...nguoncExternalIds(movie)]));
         const uniqueNguonc = new Map();
-        for (const nguoncQuery of nguoncQueries.slice(0, 6)) {
-          const nguoncPayload = await nguoncGet(`/films/search?keyword=${encodeURIComponent(nguoncQuery)}&page=1`, 6000);
-          const nguoncResults = nguoncItems(nguoncPayload);
+        const catalogQueries = nguoncQueries.slice(0, 6);
+        const catalogSearches = await Promise.allSettled(catalogQueries.map(async nguoncQuery => ({
+          query: nguoncQuery,
+          payload: await nguoncGet(`/films/search?keyword=${encodeURIComponent(nguoncQuery)}&page=1`, 6000)
+        })));
+        for (let queryIndex = 0; queryIndex < catalogSearches.length; queryIndex++) {
+          const result = catalogSearches[queryIndex];
+          const nguoncQuery = catalogQueries[queryIndex];
+          if (result.status !== "fulfilled") {
+            console.log(`NguonC catalog search failed "${nguoncQuery}": ${result.reason?.message || result.reason}`);
+            continue;
+          }
+          const nguoncResults = nguoncItems(result.value.payload);
           console.log(`NguonC catalog search "${nguoncQuery}" -> ${nguoncResults.length} result(s)`);
           for (const item of nguoncResults) {
             if (!item?.slug) continue;
