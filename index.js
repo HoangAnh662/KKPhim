@@ -827,19 +827,52 @@ return { streams };
 const resolvedStreamCache = new Map();
 const pendingStreamResolutions = new Map();
 
+// Lightweight in-memory timing recorder for stream requests.
+const streamTimingSamples = [];
+const STREAM_TIMING_SAMPLE_LIMIT = 100;
+
+function recordStreamTiming({ type, id, mode, startedAt, result, error }) {
+  const streams = Array.isArray(result?.streams) ? result.streams : [];
+  const sample = {
+    at: new Date().toISOString(),
+    type,
+    id,
+    mode,
+    durationMs: Date.now() - startedAt,
+    streams: streams.length,
+    ...(error ? { error: String(error.message || error).slice(0, 240) } : {})
+  };
+  streamTimingSamples.push(sample);
+  if (streamTimingSamples.length > STREAM_TIMING_SAMPLE_LIMIT) {
+    streamTimingSamples.shift();
+  }
+  console.log(`[STREAM_METRIC] ${JSON.stringify(sample)}`);
+  return result || { streams: [] };
+}
+
 builder.defineStreamHandler(async ({ type, id }) => {
+  const startedAt = Date.now();
   const key = `stream:${type}:${id}`;
   const now = Date.now();
   const cached = resolvedStreamCache.get(key);
 
   if (cached && cached.expiresAt > now) {
-    console.log(`Stream cache hit: ${type} ${id}`);
-    return { streams: cached.streams };
+    return recordStreamTiming({
+      type, id, mode: "cache_hit", startedAt,
+      result: { streams: cached.streams }
+    });
   }
   if (cached) resolvedStreamCache.delete(key);
 
   const pending = pendingStreamResolutions.get(key);
-  if (pending) return pending;
+  if (pending) {
+    try {
+      const result = await pending;
+      return recordStreamTiming({ type, id, mode: "coalesced", startedAt, result });
+    } catch (error) {
+      return recordStreamTiming({ type, id, mode: "coalesced_error", startedAt, error });
+    }
+  }
 
   const request = resolveStreamUncached({ type, id })
     .then(result => {
@@ -863,9 +896,44 @@ builder.defineStreamHandler(async ({ type, id }) => {
     }
   }
 
-  return request;
+  try {
+    const result = await request;
+    return recordStreamTiming({ type, id, mode: "cache_miss", startedAt, result });
+  } catch (error) {
+    return recordStreamTiming({ type, id, mode: "error", startedAt, error });
+  }
 });
 
+
+// Debug endpoint: recent stream timings and per-mode summary.
+app.get("/__debug/stream-metrics", (req, res) => {
+  const groups = {};
+  for (const sample of streamTimingSamples) {
+    const group = groups[sample.mode] || (groups[sample.mode] = {
+      count: 0, totalMs: 0, minMs: Infinity, maxMs: 0, totalStreams: 0
+    });
+    group.count += 1;
+    group.totalMs += sample.durationMs;
+    group.minMs = Math.min(group.minMs, sample.durationMs);
+    group.maxMs = Math.max(group.maxMs, sample.durationMs);
+    group.totalStreams += sample.streams || 0;
+  }
+
+  for (const group of Object.values(groups)) {
+    group.avgMs = Math.round(group.totalMs / group.count);
+    group.minMs = Number.isFinite(group.minMs) ? group.minMs : 0;
+    delete group.totalMs;
+  }
+
+  res.set("Cache-Control", "no-store");
+  res.json({
+    service: "KKPhim stream timing",
+    sampleCount: streamTimingSamples.length,
+    sampleLimit: STREAM_TIMING_SAMPLE_LIMIT,
+    summary: groups,
+    recent: streamTimingSamples.slice(-30).reverse()
+  });
+});
 
 // =========================
 // START SERVER
