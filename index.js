@@ -553,7 +553,7 @@ function nguoncTitleScore(item, wantedNames) {
   return best;
 }
 
-function nguoncSearchQueries(names = []) {
+function nguoncSearchQueries(names = [], year = "") {
   const queries = [...names].filter(Boolean).map(value => String(value).trim()).filter(Boolean);
   const normalized = queries.map(normalizeText).join(" ");
   // NguonC uses this Vietnamese title for A Chinese Odyssey / Đại Thoại Tây Du.
@@ -561,6 +561,16 @@ function nguoncSearchQueries(names = []) {
     queries.push("Tây Du Ký 2 Đại Thoại Tây Du");
     queries.push("Tây Du Ký Đại Thoại Tây Du");
   }
+
+  // NguonC indexes the 2017 sequel under the shorter Vietnamese title,
+  // while TMDB/KKPhim may provide the full localized title and English title.
+  // Add the verified alternate title as a search AND matching alias, but keep
+  // the normal year validation below so the 2013 original cannot be selected.
+  if (Number(year) === 2017 &&
+      /tay du ky moi tinh ngoai truyen 2|journey to the west the demons strike back/.test(normalized)) {
+    queries.push("Tây Du Ký: Mối Tình Ngoại Truyện");
+  }
+
   return [...new Set(queries)];
 }
 
@@ -909,7 +919,7 @@ async function buildNguonCStreams(candidate, movie, title, type, episodeIndex = 
 }
 async function resolveNguonCStreams(title, year, type, episodeIndex = 0, originalTitle = "", requestedSeason = null) {
   if (!title && !originalTitle) return [];
-  const queries = nguoncSearchQueries([title, originalTitle]);
+  const queries = nguoncSearchQueries([title, originalTitle], year);
   const candidatesBySlug = new Map();
 
   const searchResults = await Promise.allSettled(
