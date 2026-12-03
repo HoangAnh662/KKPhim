@@ -436,7 +436,7 @@ async function resolveNguonCStreams(title, year, type, episodeIndex = 0) {
   try {
     const search = await axios.get(`${NGUONC_API}/films/search`, {
       params: { keyword: title, page: 1 },
-      timeout: 6000,
+      timeout: 4500,
       headers: { "User-Agent": "Mozilla/5.0 KKPhim-Stremio-Addon" }
     });
     const items = search.data?.items || search.data?.data?.items || [];
@@ -451,12 +451,12 @@ async function resolveNguonCStreams(title, year, type, episodeIndex = 0) {
         });
         return nameOk && yearMatches(item.year, year);
       })
-      .slice(0, 3);
+      .slice(0, 2);
 
     for (const candidate of candidates) {
       const detail = await axios.get(
         `${NGUONC_API}/film/${encodeURIComponent(candidate.slug)}`,
-        { timeout: 6000, headers: { "User-Agent": "Mozilla/5.0 KKPhim-Stremio-Addon" } }
+        { timeout: 4500, headers: { "User-Agent": "Mozilla/5.0 KKPhim-Stremio-Addon" } }
       );
       const movie = detail.data?.movie || detail.data;
       const servers = Array.isArray(movie?.episodes) ? movie.episodes : [];
@@ -474,7 +474,7 @@ async function resolveNguonCStreams(title, year, type, episodeIndex = 0) {
           try {
             const origin = new URL(ep.embed).origin;
             const html = await axios.get(ep.embed, {
-              timeout: 4500,
+              timeout: 2500,
               headers: {
                 "User-Agent": "Mozilla/5.0 KKPhim-Stremio-Addon",
                 Referer: "https://phim.nguonc.com/",
