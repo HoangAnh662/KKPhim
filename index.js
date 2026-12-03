@@ -424,98 +424,174 @@ async function resolveMatchingSeason(sourceMovie, season) {
 // =========================
 // NGUONC FALLBACK (SERVER 2 TEST)
 // =========================
-const NGUONC_API = "https://phim.nguonc.com/api";
+const NGUONC_APIS = [
+  "https://phim.nguonc.com/api",
+  "https://nguonc.com/api"
+];
 
-function episodeNumber(value) {
-  const match = String(value || "").match(/(?:tap|episode|ep)?\s*(\d+)/i);
-  return match ? Number(match[1]) : null;
+const NGUONC_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36";
+
+function nguoncItems(payload) {
+  if (Array.isArray(payload?.items)) return payload.items;
+  if (Array.isArray(payload?.data?.items)) return payload.data.items;
+  if (Array.isArray(payload?.data?.data?.items)) return payload.data.data.items;
+  return [];
 }
 
-async function resolveNguonCStreams(title, year, type, episodeIndex = 0) {
-  if (!title) return [];
-  try {
-    const search = await axios.get(`${NGUONC_API}/films/search`, {
-      params: { keyword: title, page: 1 },
-      timeout: 4500,
-      headers: { "User-Agent": "Mozilla/5.0 KKPhim-Stremio-Addon" }
-    });
-    const items = search.data?.items || search.data?.data?.items || [];
-    const wanted = normalizeText(title);
-    const candidates = items
-      .filter(item => item.slug)
-      .filter(item => {
-        const names = [item.name, item.original_name].filter(Boolean);
-        const nameOk = names.some(name => {
-          const normalized = normalizeText(name);
-          return normalized === wanted || normalized.includes(wanted) || wanted.includes(normalized);
-        });
-        return nameOk && yearMatches(item.year, year);
-      })
-      .slice(0, 2);
+function nguoncNameMatch(item, wanted) {
+  const names = [item?.name, item?.original_name, item?.title].filter(Boolean);
+  return names.some(name => {
+    const n = normalizeText(name);
+    return n === wanted || (n.length > 5 && wanted.length > 5 && (n.includes(wanted) || wanted.includes(n)));
+  });
+}
 
-    for (const candidate of candidates) {
-      const detail = await axios.get(
-        `${NGUONC_API}/film/${encodeURIComponent(candidate.slug)}`,
-        { timeout: 4500, headers: { "User-Agent": "Mozilla/5.0 KKPhim-Stremio-Addon" } }
-      );
-      const movie = detail.data?.movie || detail.data;
-      const servers = Array.isArray(movie?.episodes) ? movie.episodes : [];
-      const streams = [];
-      for (const server of servers) {
-        const episodes = server.items || server.server_data || [];
-        let ep = episodes[episodeIndex];
-        if (!ep && type === "movie") ep = episodes[0];
-        if (!ep) continue;
-
-        // Chỉ nhận link HLS trực tiếp đã có sẵn; không trả embed chưa giải mã
-        // để tránh Stremio mở trang web thay vì phát video.
-        let url = ep.m3u8 || ep.link_m3u8 || "";
-        if (!url && /^https?:\/\//i.test(ep.embed || "")) {
-          try {
-            const origin = new URL(ep.embed).origin;
-            const html = await axios.get(ep.embed, {
-              timeout: 2500,
-              headers: {
-                "User-Agent": "Mozilla/5.0 KKPhim-Stremio-Addon",
-                Referer: "https://phim.nguonc.com/",
-                Origin: "https://phim.nguonc.com"
-              }
-            });
-            const direct = String(html.data || "").match(/https?:\/\/[^"'\s]+?\.m3u8(?:\?[^"'\s]*)?/i);
-            if (direct) url = direct[0];
-            const obf = String(html.data || "").match(/data-obf=["']([^"']+)["']/i);
-            if (!url && obf) {
-              try {
-                const decoded = JSON.parse(Buffer.from(obf[1], "base64").toString("utf8"));
-                if (decoded.sUb) url = `${origin}/${decoded.sUb}`;
-              } catch (_) {}
-            }
-          } catch (_) {}
+async function nguoncGet(path, timeout = 6000) {
+  let lastError;
+  for (const base of NGUONC_APIS) {
+    try {
+      const response = await axios.get(base + path, {
+        timeout,
+        headers: {
+          "User-Agent": NGUONC_UA,
+          "Accept": "application/json,text/plain,*/*",
+          "Referer": "https://phim.nguonc.com/"
         }
-        if (!url || !/^https?:\/\//i.test(url)) continue;
+      });
+      return response.data;
+    } catch (error) {
+      lastError = error;
+      console.log(`NguonC API ${base + path} failed: ${error.response?.status || error.code || error.message}`);
+    }
+  }
+  throw lastError || new Error("NguonC API unavailable");
+}
 
-        streams.push({
-          name: movie.name || candidate.name || title,
-          title: `NguonC • ${server.server_name || "Server"} • ${ep.name || "Full"}`,
-          url,
-          behaviorHints: {
-            proxyHeaders: {
-              request: {
-                "User-Agent": "Mozilla/5.0 KKPhim-Stremio-Addon",
-                Referer: "https://phim.nguonc.com/",
-                Origin: "https://phim.nguonc.com"
-              }
-            }
-          }
-        });
+async function extractNguonCEmbed(embed) {
+  if (!embed || !/^https?:\/\//i.test(embed)) return null;
+  try {
+    const origin = new URL(embed).origin;
+    const response = await axios.get(embed, {
+      timeout: 5000,
+      responseType: "text",
+      headers: {
+        "User-Agent": NGUONC_UA,
+        "Accept": "text/html,application/xhtml+xml,*/*",
+        "Referer": "https://phim.nguonc.com/",
+        "Origin": "https://phim.nguonc.com"
       }
-      if (streams.length) {
-        console.log(`NguonC matched: ${title} -> ${candidate.slug}, streams: ${streams.length}`);
-        return streams;
-      }
+    });
+    const html = String(response.data || "");
+    const direct = html.match(/https?:\/\/[^"'\s\\]+?\.(?:m3u8|mp4)(?:\?[^"'\s\\]*)?/i);
+    if (direct) return { url: direct[0], referer: origin + "/" };
+
+    const obf = html.match(/data-obf=["']([^"']+)["']/i);
+    if (obf) {
+      try {
+        const decoded = JSON.parse(Buffer.from(obf[1], "base64").toString("utf8"));
+        if (decoded?.sUb) return { url: origin + "/" + String(decoded.sUb).replace(/^\/+/, ""), referer: origin + "/" };
+      } catch (_) {}
     }
   } catch (error) {
-    console.log(`NguonC lookup failed for "${title}": ${error.message}`);
+    console.log(`NguonC embed resolve failed: ${error.response?.status || error.code || error.message}`);
+  }
+  return null;
+}
+
+async function resolveNguonCStreams(title, year, type, episodeIndex = 0, originalTitle = "") {
+  if (!title && !originalTitle) return [];
+  const queries = [...new Set([title, originalTitle].filter(Boolean))];
+  const candidates = [];
+  const seen = new Set();
+
+  for (const query of queries) {
+    try {
+      const payload = await nguoncGet(`/films/search?keyword=${encodeURIComponent(query)}&page=1`, 6000);
+      const items = nguoncItems(payload);
+      console.log(`NguonC search "${query}" -> ${items.length} result(s)`);
+      for (const item of items) {
+        if (!item?.slug || !nguoncNameMatch(item, normalizeText(query))) continue;
+        if (!yearMatches(item.year, year)) continue;
+        if (!seen.has(item.slug)) {
+          seen.add(item.slug);
+          candidates.push(item);
+        }
+      }
+    } catch (error) {
+      console.log(`NguonC search failed for "${query}": ${error.message}`);
+    }
+  }
+
+  if (!candidates.length) {
+    console.log(`NguonC no title match: "${title}" / "${originalTitle}", year=${year || "unknown"}`);
+    return [];
+  }
+
+  for (const candidate of candidates.slice(0, 3)) {
+    try {
+      const detail = await nguoncGet(`/film/${encodeURIComponent(candidate.slug)}`, 7000);
+      const movie = detail?.movie || detail?.data?.movie || detail?.data || detail;
+      const servers = Array.isArray(movie?.episodes) ? movie.episodes : [];
+      console.log(`NguonC detail "${candidate.slug}" -> ${servers.length} server(s)`);
+      const streams = [];
+
+      for (const server of servers) {
+        const episodes = Array.isArray(server?.items) ? server.items : (Array.isArray(server?.server_data) ? server.server_data : []);
+        let ep = type === "movie"
+          ? (episodes.find(x => x?.m3u8 || x?.link_m3u8 || x?.embed || x?.link_embed) || episodes[0])
+          : episodes[episodeIndex];
+        if (!ep) continue;
+
+        let url = ep.m3u8 || ep.link_m3u8 || ep.hls || "";
+        const directCandidate = ep.url || ep.link || ep.file || "";
+        if (!url && /^https?:\/\//i.test(directCandidate) && /\.(m3u8|mp4)(?:[?#]|$)/i.test(directCandidate)) {
+          url = directCandidate;
+        }
+
+        const embed = ep.embed || ep.link_embed || "";
+        let referer = "https://phim.nguonc.com/";
+        if (!url && embed) {
+          const extracted = await extractNguonCEmbed(embed);
+          if (extracted?.url) {
+            url = extracted.url;
+            referer = extracted.referer || referer;
+          }
+        }
+
+        if (url && /^https?:\/\//i.test(url)) {
+          streams.push({
+            name: movie.name || candidate.name || title,
+            title: `NguonC • ${server.server_name || "Server"} • ${ep.name || "Full"}`,
+            url,
+            behaviorHints: {
+              proxyHeaders: {
+                request: {
+                  "User-Agent": NGUONC_UA,
+                  "Referer": referer,
+                  "Origin": new URL(referer).origin
+                }
+              }
+            }
+          });
+        } else if (embed && /^https?:\/\//i.test(embed)) {
+          // Giữ nguồn hiện diện trong Stremio khi host chỉ cung cấp player embed công khai.
+          streams.push({
+            name: movie.name || candidate.name || title,
+            title: `NguonC • ${server.server_name || "Server"} • ${ep.name || "Full"} • Mở trình duyệt`,
+            externalUrl: embed
+          });
+          console.log(`NguonC embed-only stream retained: ${candidate.slug}`);
+        }
+      }
+
+      if (streams.length) {
+        console.log(`NguonC matched "${title}" -> ${candidate.slug}, returned ${streams.length} stream(s)`);
+        return streams;
+      }
+      console.log(`NguonC candidate has no playable/embed stream: ${candidate.slug}`);
+    } catch (error) {
+      console.log(`NguonC detail failed for ${candidate.slug}: ${error.message}`);
+    }
   }
   return [];
 }
