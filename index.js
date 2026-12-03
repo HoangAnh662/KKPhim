@@ -1337,6 +1337,9 @@ builder.defineStreamHandler(async ({ type, id }) => {
   try {
     let response;
     let episodeIndex = 0;
+    let requestedImdbId = null;
+    let requestedTmdbId = null;
+    let canonicalMeta = null;
 
     if (id.startsWith("nguonc:")) {
       const parts = id.split(":");
@@ -1371,6 +1374,7 @@ builder.defineStreamHandler(async ({ type, id }) => {
       const match = id.match(/^tmdb:(\d+)(?::(\d+):(\d+))?$/);
       if (!match) return { streams: [] };
       const [, tmdbId, season, episode] = match;
+      requestedTmdbId = tmdbId;
       if (type === "series") {
         if (!season || !episode || Number(season) < 1 || Number(episode) < 1) {
           return { streams: [] };
@@ -1403,12 +1407,14 @@ builder.defineStreamHandler(async ({ type, id }) => {
     else if (id.startsWith("tt")) {
       const parts = id.split(":");
       const imdbId = parts[0];
+      requestedImdbId = imdbId;
       if (parts.length >= 3) {
         const episodeNumber = Number(parts[2]);
         if (!isNaN(episodeNumber) && episodeNumber > 0) episodeIndex = episodeNumber - 1;
       }
 
       const canonical = type === "movie" ? await getCanonicalImdbMetadata(imdbId, type) : null;
+      canonicalMeta = canonical;
       try {
         response = await cachedAxiosGet(
           `${API}/imdb/title/${encodeURIComponent(imdbId)}`,
@@ -1531,16 +1537,21 @@ if (/4K|2160/i.test(qualityRaw)) {
     
 // NguonC là nguồn bổ sung riêng để kiểm thử trên nhánh server 2.
 try {
-  const requestedNguonSeason = type === "series" && id.startsWith("tt")
-  ? Number(id.split(":")[1])
-  : null;
+  const requestedNguonSeason = type === "series" && (id.startsWith("tt") || id.startsWith("tmdb:"))
+    ? Number(id.split(":")[1])
+    : null;
+  const sourceMovie = response.data.movie || {};
+  const aliasNames = nguoncTitleAliases(sourceMovie, canonicalMeta);
+  const wantedNguoncIds = nguoncWantedIds(requestedImdbId, requestedTmdbId, sourceMovie);
   const nguoncStreams = await resolveNguonCStreams(
     movieName,
     movieYear,
     type,
     episodeIndex,
-    response.data.movie?.origin_name || "",
-    requestedNguonSeason
+    sourceMovie.origin_name || "",
+    requestedNguonSeason,
+    aliasNames,
+    wantedNguoncIds
   );
   for (const stream of nguoncStreams) {
     streams.push(stream);
