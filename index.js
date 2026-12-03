@@ -634,6 +634,50 @@ async function resolveNguonCMoviePageUrl(slug) {
   }
 }
 
+function parseNguoncHlsVariants(playlistText, playlistUrl) {
+  const lines = String(playlistText || "").split(/\r?\n/).map(line => line.trim());
+  const variants = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].startsWith("#EXT-X-STREAM-INF:")) continue;
+    const attrs = lines[i].slice("#EXT-X-STREAM-INF:".length);
+    const resolution = attrs.match(/(?:^|,)RESOLUTION=(\d+)x(\d+)(?:,|$)/i);
+    let uri = "";
+    for (let j = i + 1; j < lines.length; j++) {
+      if (!lines[j]) continue;
+      if (lines[j].startsWith("#")) continue;
+      uri = lines[j];
+      break;
+    }
+    if (!uri || !resolution) continue;
+    const width = Number(resolution[1]);
+    const height = Number(resolution[2]);
+    if (!width || !height) continue;
+    let label = height >= 2160 ? "4K" : height >= 1440 ? "1440p" : height >= 1080 ? "1080p" : height >= 720 ? "720p" : height >= 480 ? "480p" : height + "p";
+    try {
+      variants.push({ url: new URL(uri, playlistUrl).toString(), label, height, width });
+    } catch (_) {}
+  }
+  const unique = new Map();
+  for (const variant of variants) {
+    if (!unique.has(variant.label)) unique.set(variant.label, variant);
+  }
+  return [...unique.values()].sort((a, b) => b.height - a.height);
+}
+
+async function resolveNguoncHlsChoices(url, referer) {
+  try {
+    const response = await nguoncHttp2(url, {
+      headers: { "referer": referer },
+      timeout: 8000
+    });
+    const variants = parseNguoncHlsVariants(response.text, url);
+    if (variants.length) return variants;
+  } catch (error) {
+    console.log("NguonC HLS quality detection failed:", error.message);
+  }
+  return [{ url, label: "Full" }];
+}
+
 async function resolveNguonCStreams(title, year, type, episodeIndex = 0, originalTitle = "") {
   if (!title && !originalTitle) return [];
   const queries = [...new Set([title, originalTitle].filter(Boolean))];
@@ -698,20 +742,25 @@ async function resolveNguonCStreams(title, year, type, episodeIndex = 0, origina
         }
 
         if (url && /^https?:\/\//i.test(url)) {
-          streams.push({
-            name: movie.name || candidate.name || title,
-            title: `NguonC • ${server.server_name || "Server"} • ${ep.name || "Full"}`,
-            url,
-            behaviorHints: {
-              proxyHeaders: {
-                request: {
-                  "User-Agent": NGUONC_UA,
-                  "Referer": referer,
-                  "Origin": new URL(referer).origin
+          const qualities = /\.m3u8(?:[?#]|$)/i.test(url)
+            ? await resolveNguoncHlsChoices(url, referer)
+            : [{ url, label: "Full" }];
+          for (const quality of qualities) {
+            streams.push({
+              name: movie.name || candidate.name || title,
+              title: `NguonC • ${server.server_name || "Server"} • ${ep.name || "Full"} • ${quality.label}`,
+              url: quality.url,
+              behaviorHints: {
+                proxyHeaders: {
+                  request: {
+                    "User-Agent": NGUONC_UA,
+                    "Referer": referer,
+                    "Origin": new URL(referer).origin
+                  }
                 }
               }
-            }
-          });
+            });
+          }
         } else if (embed && /^https?:\/\//i.test(embed)) {
           // Giữ nguồn hiện diện trong Stremio khi host chỉ cung cấp player embed công khai.
           streams.push({
