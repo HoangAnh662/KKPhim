@@ -27,6 +27,24 @@ function cachedRequest(key, ttlMs, loader) {
   }
   return promise;
 }
+
+// Cached GET wrapper for KKPhim/TMDB metadata and catalog APIs.
+// Cache keys include query parameters; errors are never retained.
+function cachedAxiosGet(url, config = {}, ttlOverride) {
+  const params = config.params || {};
+  const stableParams = Object.keys(params).sort().reduce((out, key) => {
+    if (params[key] !== undefined && params[key] !== null) out[key] = params[key];
+    return out;
+  }, {});
+  const key = "http:get:" + url + "?" + JSON.stringify(stableParams);
+  let ttl = 60_000;
+  if (/\/v1\/api\/tim-kiem/.test(url)) ttl = 60_000;
+  else if (/\/danh-sach\/|\/v1\/api\/the-loai\//.test(url)) ttl = 2 * 60_000;
+  else if (/\/phim\/|\/tmdb\/|\/imdb\/title\/|cinemeta\.strem\.io/.test(url)) ttl = 10 * 60_000;
+  else if (/wikidata\.org/.test(url)) ttl = 30 * 60_000;
+  return cachedRequest(key, Number.isFinite(ttlOverride) ? ttlOverride : ttl, () => cachedAxiosGet(url, config));
+}
+
 const GENRES = {
   "hanh-dong": "Hành động",
   "tinh-cam": "Tình cảm",
@@ -158,7 +176,7 @@ function normalizeText(value = "") {
 async function getCanonicalImdbMetadata(imdbId, type) {
   try {
     const metaType = type === "series" ? "series" : "movie";
-    const response = await axios.get(
+    const response = await cachedAxiosGet(
       `https://v3-cinemeta.strem.io/meta/${metaType}/${encodeURIComponent(imdbId)}.json`,
       { timeout: 8000 }
     );
@@ -210,7 +228,7 @@ async function resolveImdbFallback(imdbId, type) {
   const metaType = type === "series" ? "series" : "movie";
   let info = {};
   try {
-    const cinemeta = await axios.get(
+    const cinemeta = await cachedAxiosGet(
       `https://v3-cinemeta.strem.io/meta/${metaType}/${encodeURIComponent(imdbId)}.json`,
       { timeout: 8000 }
     );
@@ -240,7 +258,7 @@ async function resolveImdbFallback(imdbId, type) {
 
   if (tmdbId) {
     try {
-      const byTmdb = await axios.get(
+      const byTmdb = await cachedAxiosGet(
         `${API}/tmdb/${type === "series" ? "tv" : "movie"}/${tmdbId}`,
         { timeout: 8000 }
       );
@@ -257,7 +275,7 @@ async function resolveImdbFallback(imdbId, type) {
   const searchVariants = [...new Set([title, normalizeText(title)])];
   for (const keyword of searchVariants) {
     try {
-      const search = await axios.get(`${API}/v1/api/tim-kiem`, {
+      const search = await cachedAxiosGet(`${API}/v1/api/tim-kiem`, {
         params: { keyword, page: 1 }, timeout: 8000
       });
       const items = search.data?.data?.items || search.data?.items || [];
@@ -270,7 +288,7 @@ async function resolveImdbFallback(imdbId, type) {
         return item.slug && yearOk && nameOk;
       });
       for (const candidate of candidates.slice(0, 3)) {
-        const detail = await axios.get(
+        const detail = await cachedAxiosGet(
           `${API}/phim/${encodeURIComponent(candidate.slug)}`,
           { timeout: 8000 }
         );
@@ -303,7 +321,7 @@ async function resolveImdbFallback(imdbId, type) {
       }
     `;
 
-    const wikidata = await axios.get(
+    const wikidata = await cachedAxiosGet(
       "https://query.wikidata.org/sparql",
       {
         params: { query: sparql, format: "json" },
@@ -323,7 +341,7 @@ async function resolveImdbFallback(imdbId, type) {
     ));
 
     for (const alias of aliases) {
-      const aliasSearch = await axios.get(`${API}/v1/api/tim-kiem`, {
+      const aliasSearch = await cachedAxiosGet(`${API}/v1/api/tim-kiem`, {
         params: { keyword: alias, year: year || undefined, page: 1 },
         timeout: 8000
       });
@@ -344,7 +362,7 @@ async function resolveImdbFallback(imdbId, type) {
       });
 
       if (aliasCandidate?.slug) {
-        const detail = await axios.get(
+        const detail = await cachedAxiosGet(
           `${API}/phim/${encodeURIComponent(aliasCandidate.slug)}`,
           { timeout: 8000 }
         );
@@ -387,7 +405,7 @@ async function resolveKnownSeriesSeason(imdbId, season) {
   const normalizedAliases = aliases.map(baseSeriesTitle);
   for (const keyword of aliases) {
     try {
-      const result = await axios.get(`${API}/v1/api/tim-kiem`, {
+      const result = await cachedAxiosGet(`${API}/v1/api/tim-kiem`, {
         params: { keyword, page: 1 }, timeout: 6000
       });
       const items = result.data?.data?.items || result.data?.items || [];
@@ -399,7 +417,7 @@ async function resolveKnownSeriesSeason(imdbId, season) {
         )
       );
       for (const item of matches.slice(0, 3)) {
-        const detail = await axios.get(
+        const detail = await cachedAxiosGet(
           `${API}/phim/${encodeURIComponent(item.slug)}`,
           { timeout: 6000 }
         );
@@ -426,7 +444,7 @@ async function resolveMatchingSeason(sourceMovie, season) {
     .filter(Boolean).map(v => String(v).replace(/\s*[\(\[]?\s*(?:phần|phan|season|ss)\s*[-_. ]*\d{1,2}\s*[\)\]]?/gi, "").trim()))];
   for (const keyword of queries.slice(0, 2)) {
     try {
-      const result = await axios.get(`${API}/v1/api/tim-kiem`, {
+      const result = await cachedAxiosGet(`${API}/v1/api/tim-kiem`, {
         params: { keyword, page: 1 }, timeout: 6000
       });
       const items = result.data?.data?.items || result.data?.items || [];
@@ -436,7 +454,7 @@ async function resolveMatchingSeason(sourceMovie, season) {
         item.slug
       );
       for (const item of matches.slice(0, 3)) {
-        const detail = await axios.get(`${API}/phim/${encodeURIComponent(item.slug)}`, { timeout: 6000 });
+        const detail = await cachedAxiosGet(`${API}/phim/${encodeURIComponent(item.slug)}`, { timeout: 6000 });
         if (extractSeason(detail.data?.movie) === season &&
             Array.isArray(detail.data?.episodes) && detail.data.episodes.length) {
           return detail;
@@ -943,7 +961,7 @@ if (id?.startsWith("genre-")) {
   const page =
     Math.floor(skip / ITEMS_PER_PAGE) + 1;
 
-  const response = await axios.get(
+  const response = await cachedAxiosGet(
     `${API}/v1/api/the-loai/${genre}`,
     { params: { page } }
   );
@@ -967,7 +985,7 @@ if (id?.startsWith("genre-")) {
     // SEARCH
     // =========================
     if (search) {
-      const response = await axios.get(`${API}/v1/api/tim-kiem`, {
+      const response = await cachedAxiosGet(`${API}/v1/api/tim-kiem`, {
         params: {
           keyword: search,
           page: 1
@@ -1081,7 +1099,7 @@ const skip = Number(extra?.skip || 0);
 // Xác định trang KKPhim cần lấy
 const page = Math.floor(skip / ITEMS_PER_PAGE) + 1;
 
-const response = await axios.get(endpoint, {
+const response = await cachedAxiosGet(endpoint, {
   params: { page }
 });
 
@@ -1162,7 +1180,7 @@ builder.defineMetaHandler(async ({ type, id }) => {
       return { meta: null };
     }
 
-    const response = await axios.get(
+    const response = await cachedAxiosGet(
       `${API}/phim/${encodeURIComponent(slug)}`
     );
 
@@ -1262,7 +1280,7 @@ builder.defineStreamHandler(async ({ type, id }) => {
           ? Number(parts[2])
           : 0;
 
-      response = await axios.get(
+      response = await cachedAxiosGet(
         `${API}/phim/${slug}`
       );
     }
@@ -1279,7 +1297,7 @@ builder.defineStreamHandler(async ({ type, id }) => {
         episodeIndex = Number(episode) - 1;
       }
       try {
-        response = await axios.get(
+        response = await cachedAxiosGet(
           `${API}/tmdb/${type === "series" ? "tv" : "movie"}/${tmdbId}`,
           { timeout: 8000 }
         );
@@ -1311,7 +1329,7 @@ builder.defineStreamHandler(async ({ type, id }) => {
 
       const canonical = type === "movie" ? await getCanonicalImdbMetadata(imdbId, type) : null;
       try {
-        response = await axios.get(
+        response = await cachedAxiosGet(
           `${API}/imdb/title/${encodeURIComponent(imdbId)}`,
           { params: { type: type === "series" ? "tv" : "movie" }, timeout: 8000 }
         );
