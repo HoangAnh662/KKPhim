@@ -42,7 +42,7 @@ function cachedAxiosGet(url, config = {}, ttlOverride) {
   else if (/\/danh-sach\/|\/v1\/api\/the-loai\//.test(url)) ttl = 2 * 60_000;
   else if (/\/phim\/|\/tmdb\/|\/imdb\/title\/|cinemeta\.strem\.io/.test(url)) ttl = 10 * 60_000;
   else if (/wikidata\.org/.test(url)) ttl = 30 * 60_000;
-  return cachedRequest(key, Number.isFinite(ttlOverride) ? ttlOverride : ttl, () => cachedAxiosGet(url, config));
+  return cachedRequest(key, Number.isFinite(ttlOverride) ? ttlOverride : ttl, () => axios.get(url, config));
 }
 
 const GENRES = {
