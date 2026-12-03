@@ -542,7 +542,8 @@ async function extractNguonCEmbed(embed, slug, moviePageUrl = "") {
   if (!embed || !/^https?:\/\//i.test(embed)) return null;
   try {
     const origin = new URL(embed).origin;
-    const movieUrl = /^https?:\\/\\//i.test(moviePageUrl) ? moviePageUrl : `https://phim.nguonc.com/phim/${encodeURIComponent(slug)}`;\n    const movieOrigin = new URL(movieUrl).origin;
+    const movieUrl = /^https?:\\/\\//i.test(moviePageUrl) ? moviePageUrl : `https://phim.nguonc.com/phim/${encodeURIComponent(slug)}`;
+    const movieOrigin = new URL(movieUrl).origin;
     const shell = await nguoncHttp2(embed, {
       headers: { "referer": movieUrl },
       timeout: 10000
@@ -654,7 +655,8 @@ async function resolveNguonCStreams(title, year, type, episodeIndex = 0, origina
     try {
       const detail = await nguoncGet(`/film/${encodeURIComponent(candidate.slug)}`, 7000);
       const movie = detail?.movie || detail?.data?.movie || detail?.data || detail;
-      const servers = Array.isArray(movie?.episodes) ? movie.episodes : [];\n      const moviePageUrl = [movie?.url, movie?.link, movie?.movie_url, candidate?.url, candidate?.link].find(v => typeof v === "string" && /^https?:\\/\\//i.test(v)) || `https://phim.nguonc.com/phim/${encodeURIComponent(candidate.slug)}`;\n      console.log(`NguonC movie page host: ${new URL(moviePageUrl).host}; candidate fields: ${Object.keys(candidate || {}).join(",")}; movie fields: ${Object.keys(movie || {}).join(",")}`);
+      const servers = Array.isArray(movie?.episodes) ? movie.episodes : [];\n      const moviePageUrl = [movie?.url, movie?.link, movie?.movie_url, candidate?.url, candidate?.link].find(v => typeof v === "string" && /^https?:\\/\\//i.test(v)) || `https://phim.nguonc.com/phim/${encodeURIComponent(candidate.slug)}`;
+      console.log(`NguonC movie page host: ${new URL(moviePageUrl).host}; candidate fields: ${Object.keys(candidate || {}).join(",")}; movie fields: ${Object.keys(movie || {}).join(",")}`);
       console.log(`NguonC detail "${candidate.slug}" -> ${servers.length} server(s)`);
       const streams = [];
 
