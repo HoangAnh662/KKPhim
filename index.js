@@ -710,6 +710,67 @@ async function resolveNguoncHlsChoices(url, referer) {
   return [{ url, label: "" }];
 }
 
+
+async function getNguonCDetail(slug) {
+  const detail = await nguoncGet(`/film/${encodeURIComponent(slug)}`, 7000);
+  return detail?.movie || detail?.data?.movie || detail?.data || detail;
+}
+
+async function buildNguonCStreams(candidate, movie, title, type, episodeIndex = 0) {
+  const servers = Array.isArray(movie?.episodes) ? movie.episodes : [];
+  const apiMoviePageUrl = [movie?.url, movie?.link, movie?.movie_url, candidate?.url, candidate?.link]
+    .find(value => typeof value === "string" && value.startsWith("http"));
+  const moviePageUrl = apiMoviePageUrl || await resolveNguonCMoviePageUrl(candidate.slug);
+  const streams = [];
+
+  for (const server of servers) {
+    const episodes = Array.isArray(server?.items) ? server.items : (Array.isArray(server?.server_data) ? server.server_data : []);
+    const ep = type === "movie"
+      ? (episodes.find(item => item?.m3u8 || item?.link_m3u8 || item?.embed || item?.link_embed) || episodes[0])
+      : episodes[episodeIndex];
+    if (!ep) continue;
+
+    let url = ep.m3u8 || ep.link_m3u8 || ep.hls || "";
+    const directCandidate = ep.url || ep.link || ep.file || "";
+    if (!url && /^https?:\/\//i.test(directCandidate) && /\.(m3u8|mp4)(?:[?#]|$)/i.test(directCandidate)) url = directCandidate;
+
+    const embed = ep.embed || ep.link_embed || "";
+    let referer = "https://phim.nguonc.com/";
+    if (!url && embed) {
+      const extracted = await extractNguonCEmbed(embed, candidate.slug, moviePageUrl);
+      if (extracted?.url) {
+        url = extracted.url;
+        referer = extracted.referer || referer;
+      }
+    }
+
+    const displayName = movie?.name || candidate?.name || title || candidate.slug;
+    if (url && /^https?:\/\//i.test(url)) {
+      const qualities = /\.m3u8(?:[?#]|$)/i.test(url)
+        ? await resolveNguoncHlsChoices(url, referer)
+        : [{ url, label: "Full" }];
+      for (const quality of qualities) {
+        streams.push({
+          name: displayName,
+          title: `NguonC • ${server.server_name || "Server"}${ep.name && !/^full$/i.test(String(ep.name).trim()) ? ` • ${ep.name}` : ""}${quality.label ? ` • ${quality.label}` : ""}`,
+          url: quality.url,
+          behaviorHints: { proxyHeaders: { request: {
+            "User-Agent": NGUONC_UA,
+            "Referer": referer,
+            "Origin": new URL(referer).origin
+          } } }
+        });
+      }
+    } else if (embed && /^https?:\/\//i.test(embed)) {
+      streams.push({
+        name: displayName,
+        title: `NguonC • ${server.server_name || "Server"}${ep.name && !/^full$/i.test(String(ep.name).trim()) ? ` • ${ep.name}` : ""} • Mở trình duyệt`,
+        externalUrl: embed
+      });
+    }
+  }
+  return streams;
+}
 async function resolveNguonCStreams(title, year, type, episodeIndex = 0, originalTitle = "") {
   if (!title && !originalTitle) return [];
   const queries = [...new Set([title, originalTitle].filter(Boolean).map(value => String(value).trim()).filter(Boolean))];
@@ -752,68 +813,9 @@ async function resolveNguonCStreams(title, year, type, episodeIndex = 0, origina
 
   for (const candidate of candidates) {
     try {
-      const detail = await nguoncGet(`/film/${encodeURIComponent(candidate.slug)}`, 7000);
-      const movie = detail?.movie || detail?.data?.movie || detail?.data || detail;
-      const servers = Array.isArray(movie?.episodes) ? movie.episodes : [];
-      const apiMoviePageUrl = [movie?.url, movie?.link, movie?.movie_url, candidate?.url, candidate?.link].find(v => typeof v === "string" && v.startsWith("http"));
-      const moviePageUrl = apiMoviePageUrl || await resolveNguonCMoviePageUrl(candidate.slug);
-      console.log(`NguonC movie page host: ${new URL(moviePageUrl).host}; candidate fields: ${Object.keys(candidate || {}).join(",")}; movie fields: ${Object.keys(movie || {}).join(",")}`);
-      console.log(`NguonC detail "${candidate.slug}" -> ${servers.length} server(s)`);
-      const streams = [];
-
-      for (const server of servers) {
-        const episodes = Array.isArray(server?.items) ? server.items : (Array.isArray(server?.server_data) ? server.server_data : []);
-        let ep = type === "movie"
-          ? (episodes.find(x => x?.m3u8 || x?.link_m3u8 || x?.embed || x?.link_embed) || episodes[0])
-          : episodes[episodeIndex];
-        if (!ep) continue;
-
-        let url = ep.m3u8 || ep.link_m3u8 || ep.hls || "";
-        const directCandidate = ep.url || ep.link || ep.file || "";
-        if (!url && /^https?:\/\//i.test(directCandidate) && /\.(m3u8|mp4)(?:[?#]|$)/i.test(directCandidate)) {
-          url = directCandidate;
-        }
-
-        const embed = ep.embed || ep.link_embed || "";
-        let referer = "https://phim.nguonc.com/";
-        if (!url && embed) {
-          const extracted = await extractNguonCEmbed(embed, candidate.slug, moviePageUrl);
-          if (extracted?.url) {
-            url = extracted.url;
-            referer = extracted.referer || referer;
-          }
-        }
-
-        if (url && /^https?:\/\//i.test(url)) {
-          const qualities = /\.m3u8(?:[?#]|$)/i.test(url)
-            ? await resolveNguoncHlsChoices(url, referer)
-            : [{ url, label: "Full" }];
-          for (const quality of qualities) {
-            streams.push({
-              name: movie.name || candidate.name || title,
-              title: `NguonC • ${server.server_name || "Server"}${ep.name && !/^full$/i.test(String(ep.name).trim()) ? ` • ${ep.name}` : ""}${quality.label ? ` • ${quality.label}` : ""}`,
-              url: quality.url,
-              behaviorHints: {
-                proxyHeaders: {
-                  request: {
-                    "User-Agent": NGUONC_UA,
-                    "Referer": referer,
-                    "Origin": new URL(referer).origin
-                  }
-                }
-              }
-            });
-          }
-        } else if (embed && /^https?:\/\//i.test(embed)) {
-          // Giữ nguồn hiện diện trong Stremio khi host chỉ cung cấp player embed công khai.
-          streams.push({
-            name: movie.name || candidate.name || title,
-            title: `NguonC • ${server.server_name || "Server"}${ep.name && !/^full$/i.test(String(ep.name).trim()) ? ` • ${ep.name}` : ""} • Mở trình duyệt`,
-            externalUrl: embed
-          });
-          console.log(`NguonC embed-only stream retained: ${candidate.slug}`);
-        }
-      }
+      const movie = await getNguonCDetail(candidate.slug);
+      console.log(`NguonC detail "${candidate.slug}" -> ${Array.isArray(movie?.episodes) ? movie.episodes.length : 0} server(s)`);
+      const streams = await buildNguonCStreams(candidate, movie, title, type, episodeIndex);
 
       if (streams.length) {
         console.log(`NguonC matched "${title}" -> ${candidate.slug}, returned ${streams.length} stream(s)`);
@@ -897,7 +899,29 @@ if (id?.startsWith("genre-")) {
         description: movie.origin_name || ""
       }));
 
-      return filterSearchResult({ type, extra }, { metas });
+      const filteredKkphim = filterSearchResult({ type, extra }, { metas });
+      let nguoncMetas = [];
+      try {
+        const nguoncPayload = await nguoncGet(`/films/search?keyword=${encodeURIComponent(search)}&page=1`, 6000);
+        const nguoncResults = nguoncItems(nguoncPayload);
+        const uniqueNguonc = new Map();
+        for (const item of nguoncResults) {
+          if (!item?.slug || !nguoncTitleScore(item, [search])) continue;
+          const itemType = /series|tv|phim bo/i.test(String(item.type || item.category || "")) ? "series" : "movie";
+          if (type && itemType !== type) continue;
+          if (!uniqueNguonc.has(item.slug)) uniqueNguonc.set(item.slug, item);
+        }
+        nguoncMetas = [...uniqueNguonc.values()].slice(0, 10).map(item => ({
+          id: `nguonc:${item.slug}`,
+          type: /series|tv|phim bo/i.test(String(item.type || item.category || "")) ? "series" : "movie",
+          name: item.name || item.title || item.original_name || item.slug,
+          poster: normalizeImage(item.poster_url || item.thumb_url || item.thumb || item.poster),
+          description: [item.original_name, item.year, "NguonC"].filter(Boolean).join(" • ")
+        }));
+      } catch (error) {
+        console.log(`NguonC catalog search failed for "${search}": ${error.message}`);
+      }
+      return { metas: [...filteredKkphim.metas, ...nguoncMetas] };
     }
 
     // =========================
@@ -955,6 +979,38 @@ builder.defineMetaHandler(async ({ type, id }) => {
 
     // META của addon chỉ quản lý các ID nội bộ kkphim:<slug>.
     // IMDb/TMDB IDs thuộc metadata addon khác; không được biến chúng thành slug KKPhim.
+    if (id?.startsWith("nguonc:")) {
+      const slug = id.slice("nguonc:".length).split(":")[0];
+      if (!slug) return { meta: null };
+      const movie = await getNguonCDetail(slug);
+      if (!movie) return { meta: null };
+      const poster = normalizeImage(movie.poster_url || movie.thumb_url || movie.thumb || movie.poster);
+      const meta = {
+        id,
+        type,
+        name: movie.name || movie.title || slug,
+        poster,
+        background: normalizeImage(movie.thumb_url || movie.poster_url || movie.thumb),
+        description: movie.description || movie.content || "",
+        releaseInfo: movie.year ? String(movie.year) : undefined
+      };
+      if (type === "series") {
+        const servers = Array.isArray(movie.episodes) ? movie.episodes : [];
+        const bestServer = servers.reduce((best, server) =>
+          (Array.isArray(server?.items) ? server.items.length : 0) >
+          (Array.isArray(best?.items) ? best.items.length : 0) ? server : best, servers[0] || {});
+        const items = Array.isArray(bestServer?.items) ? bestServer.items : (Array.isArray(bestServer?.server_data) ? bestServer.server_data : []);
+        meta.videos = items.map((ep, index) => ({
+          id: `${id}:${index}`,
+          title: ep.name || `Tập ${index + 1}`,
+          thumbnail: meta.background || meta.poster,
+          season: 1,
+          episode: index + 1
+        }));
+      }
+      return { meta };
+    }
+
     if (!id || !id.startsWith("kkphim:")) {
       return { meta: null };
     }
@@ -1041,6 +1097,17 @@ builder.defineStreamHandler(async ({ type, id }) => {
   try {
     let response;
     let episodeIndex = 0;
+
+    if (id.startsWith("nguonc:")) {
+      const parts = id.split(":");
+      const slug = parts[1];
+      episodeIndex = parts.length >= 3 ? Number(parts[2]) : 0;
+      const movie = await getNguonCDetail(slug);
+      if (!movie) return { streams: [] };
+      const candidate = { slug, name: movie.name || movie.title || slug };
+      const streams = await buildNguonCStreams(candidate, movie, candidate.name, type, episodeIndex);
+      return { streams };
+    }
 
     // =====================================
     // PHIM MỞ TỪ CATALOG KKPHIM
