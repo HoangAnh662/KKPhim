@@ -618,8 +618,12 @@ function nguoncYearDistance(candidateYear, requestedYear) {
 function nguoncDirectSlugCandidates(names = []) {
   return [...new Set(names
     .filter(Boolean)
-    .map(name => normalizeText(String(name))
+    .map(name => String(name)
+      .replace(/đ/g, "d").replace(/Đ/g, "D")
+      .normalize("NFD").replace(/[\\u0300-\\u036f]/g, "")
+      .toLowerCase()
       .replace(/\\b(?:phan|season|mua)\\s*\\d+\\b/g, " ")
+      .replace(/\\b(?:part|season)\\s*\\d+\\b/g, " ")
       .replace(/\\s+/g, " ")
       .trim()
       .replace(/[^a-z0-9]+/g, "-")
