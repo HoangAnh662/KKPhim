@@ -1148,7 +1148,7 @@ builder.defineMetaHandler(async ({ type, id }) => {
 
   } catch (error) {
 
-    console.error("Meta error:", error.message);
+    console.error("Meta error:", JSON.stringify({ id, type, status: error.response?.status || null, url: error.config?.url || null, message: error.message }));
 
     return { meta: null };
 
