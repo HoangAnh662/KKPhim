@@ -6,6 +6,27 @@ const http2 = require("http2");
 const crypto = require("crypto");
 const { spawnSync } = require("child_process");
 const API = "https://phimapi.com";
+
+// Small in-memory cache: reduces repeated API round-trips and coalesces
+// simultaneous requests for the same resource. Failed requests are not cached.
+const responseCache = new Map();
+function cachedRequest(key, ttlMs, loader) {
+  const now = Date.now();
+  const existing = responseCache.get(key);
+  if (existing && existing.expiresAt > now) return existing.promise;
+  const promise = Promise.resolve().then(loader).catch(error => {
+    if (responseCache.get(key)?.promise === promise) responseCache.delete(key);
+    throw error;
+  });
+  responseCache.set(key, { promise, expiresAt: now + ttlMs });
+  if (responseCache.size > 500) {
+    for (const [cacheKey, entry] of responseCache) {
+      if (entry.expiresAt <= now) responseCache.delete(cacheKey);
+      if (responseCache.size <= 400) break;
+    }
+  }
+  return promise;
+}
 const GENRES = {
   "hanh-dong": "Hành động",
   "tinh-cam": "Tình cảm",
@@ -514,24 +535,27 @@ function nguoncYearDistance(candidateYear, requestedYear) {
 }
 
 async function nguoncGet(path, timeout = 6000) {
-  let lastError;
-  for (const base of NGUONC_APIS) {
-    try {
-      const response = await axios.get(base + path, {
-        timeout,
-        headers: {
-          "User-Agent": NGUONC_UA,
-          "Accept": "application/json,text/plain,*/*",
-          "Referer": "https://phim.nguonc.com/"
-        }
-      });
-      return response.data;
-    } catch (error) {
-      lastError = error;
-      console.log(`NguonC API ${base + path} failed: ${error.response?.status || error.code || error.message}`);
+  const ttl = path.startsWith("/films/search") ? 45_000 : path.startsWith("/film/") ? 5 * 60_000 : 30_000;
+  return cachedRequest("nguonc:" + path, ttl, async () => {
+    let lastError;
+    for (const base of NGUONC_APIS) {
+      try {
+        const response = await axios.get(base + path, {
+          timeout,
+          headers: {
+            "User-Agent": NGUONC_UA,
+            "Accept": "application/json,text/plain,*/*",
+            "Referer": "https://phim.nguonc.com/"
+          }
+        });
+        return response.data;
+      } catch (error) {
+        lastError = error;
+        console.log(`NguonC API ${base + path} failed: ${error.response?.status || error.code || error.message}`);
+      }
     }
-  }
-  throw lastError || new Error("NguonC API unavailable");
+    throw lastError || new Error("NguonC API unavailable");
+  });
 }
 
 async function nguoncHttp2(url, { method = "GET", headers = {}, body = "", timeout = 9000, redirects = 2 } = {}) {
@@ -827,28 +851,32 @@ async function resolveNguonCStreams(title, year, type, episodeIndex = 0, origina
   const queries = nguoncSearchQueries([title, originalTitle]);
   const candidatesBySlug = new Map();
 
-  for (const query of queries) {
-    try {
-      const payload = await nguoncGet(`/films/search?keyword=${encodeURIComponent(query)}&page=1`, 6000);
-      const items = nguoncItems(payload);
-      console.log(`NguonC search "${query}" -> ${items.length} result(s)`);
-      for (const item of items) {
-        if (!item?.slug) continue;
-        const titleScore = nguoncTitleScore(item, queries);
-        // Require a strong title overlap, but do not discard a real match only
-        // because the source year is missing or differs from Cinemeta/KKPhim.
-        if (titleScore < 0.72) continue;
-
-        const yearDistance = nguoncYearDistance(item.year, year);
-        const yearBonus = yearDistance === 0 ? 0.08 : yearDistance === 1 ? 0.04 : yearDistance === 99 ? 0 : -Math.min(yearDistance * 0.015, 0.15);
-        const score = titleScore + yearBonus;
-        const previous = candidatesBySlug.get(item.slug);
-        if (!previous || score > previous.score) {
-          candidatesBySlug.set(item.slug, { ...item, _nguoncScore: score, _nguoncYearDistance: yearDistance });
-        }
+  const searchResults = await Promise.allSettled(
+    queries.map(async query => ({
+      query,
+      payload: await nguoncGet(`/films/search?keyword=${encodeURIComponent(query)}&page=1`, 6000)
+    }))
+  );
+  for (let index = 0; index < searchResults.length; index++) {
+    const result = searchResults[index];
+    const query = queries[index];
+    if (result.status !== "fulfilled") {
+      console.log(`NguonC search failed for "${query}": ${result.reason?.message || result.reason}`);
+      continue;
+    }
+    const items = nguoncItems(result.value.payload);
+    console.log(`NguonC search "${query}" -> ${items.length} result(s)`);
+    for (const item of items) {
+      if (!item?.slug) continue;
+      const titleScore = nguoncTitleScore(item, queries);
+      if (titleScore < 0.72) continue;
+      const yearDistance = nguoncYearDistance(item.year, year);
+      const yearBonus = yearDistance === 0 ? 0.08 : yearDistance === 1 ? 0.04 : yearDistance === 99 ? 0 : -Math.min(yearDistance * 0.015, 0.15);
+      const score = titleScore + yearBonus;
+      const previous = candidatesBySlug.get(item.slug);
+      if (!previous || score > previous.score) {
+        candidatesBySlug.set(item.slug, { ...item, _nguoncScore: score, _nguoncYearDistance: yearDistance });
       }
-    } catch (error) {
-      console.log(`NguonC search failed for "${query}": ${error.message}`);
     }
   }
 
@@ -862,20 +890,22 @@ async function resolveNguonCStreams(title, year, type, episodeIndex = 0, origina
   }
   console.log(`NguonC ranked candidates: ${candidates.map(item => `${item.slug}(${item._nguoncScore.toFixed(2)},yearDiff=${item._nguoncYearDistance})`).join(", ")}`);
 
-  for (const candidate of candidates) {
-    try {
-      const movie = await getNguonCDetail(candidate.slug);
-      console.log(`NguonC detail "${candidate.slug}" -> ${Array.isArray(movie?.episodes) ? movie.episodes.length : 0} server(s)`);
-      const streams = await buildNguonCStreams(candidate, movie, title, type, episodeIndex);
-
-      if (streams.length) {
-        console.log(`NguonC matched "${title}" -> ${candidate.slug}, returned ${streams.length} stream(s)`);
-        return streams;
-      }
-      console.log(`NguonC candidate has no playable/embed stream: ${candidate.slug}`);
-    } catch (error) {
-      console.log(`NguonC detail failed for ${candidate.slug}: ${error.message}`);
+  const detailResults = await Promise.allSettled(candidates.map(async candidate => {
+    const movie = await getNguonCDetail(candidate.slug);
+    console.log(`NguonC detail "${candidate.slug}" -> ${Array.isArray(movie?.episodes) ? movie.episodes.length : 0} server(s)`);
+    return buildNguonCStreams(candidate, movie, title, type, episodeIndex);
+  }));
+  for (let i = 0; i < detailResults.length; i++) {
+    const result = detailResults[i];
+    if (result.status === "rejected") {
+      console.log(`NguonC detail failed for ${candidates[i].slug}: ${result.reason?.message || result.reason}`);
+      continue;
     }
+    if (result.value.length) {
+      console.log(`NguonC matched "${title}" -> ${candidates[i].slug}, returned ${result.value.length} stream(s)`);
+      return result.value;
+    }
+    console.log(`NguonC candidate has no playable/embed stream: ${candidates[i].slug}`);
   }
   return [];
 }
