@@ -955,6 +955,30 @@ if (id?.startsWith("genre-")) {
             }
           }
         }
+        // Direct known-slug fallback: NguonC search API may return zero results
+        // even though the movie page and detail endpoint exist.
+        const normalizedSearch = normalizeText(search);
+        if (/dai thoai tay du|chinese odyssey|tien ly ki duyen/.test(normalizedSearch)) {
+          const knownSlug = "tay-du-ky-ii-tien-ly-ki-duyen";
+          if (!uniqueNguonc.has(knownSlug)) {
+            try {
+              const knownMovie = await getNguonCDetail(knownSlug);
+              if (knownMovie) {
+                uniqueNguonc.set(knownSlug, {
+                  slug: knownSlug,
+                  name: knownMovie.name || "Tây Du Ký II (Tiên Lý Kì Duyên)",
+                  original_name: knownMovie.original_name || "A Chinese Odyssey II Cinderella",
+                  year: knownMovie.year || 1995,
+                  poster_url: knownMovie.poster_url || knownMovie.thumb_url || knownMovie.thumb || knownMovie.poster,
+                  _directSlug: true
+                });
+                console.log("NguonC direct slug fallback matched:", knownSlug);
+              }
+            } catch (error) {
+              console.log("NguonC direct slug fallback failed:", error.message);
+            }
+          }
+        }
         nguoncMetas = [...uniqueNguonc.values()].slice(0, 10).map(item => ({
           id: `nguonc:${item.slug}`,
           type: /series|tv|phim bo/i.test(String(item.type || item.category || "")) ? "series" : "movie",
