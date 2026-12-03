@@ -748,7 +748,7 @@ async function resolveNguonCStreams(title, year, type, episodeIndex = 0, origina
           for (const quality of qualities) {
             streams.push({
               name: movie.name || candidate.name || title,
-              title: `NguonC • ${server.server_name || "Server"} • ${ep.name || "Full"}${quality.label ? ` • ${quality.label}` : ""}`,
+              title: `NguonC • ${server.server_name || "Server"}${ep.name && !/^full$/i.test(String(ep.name).trim()) ? ` • ${ep.name}` : ""}${quality.label ? ` • ${quality.label}` : ""}`,
               url: quality.url,
               behaviorHints: {
                 proxyHeaders: {
@@ -765,7 +765,7 @@ async function resolveNguonCStreams(title, year, type, episodeIndex = 0, origina
           // Giữ nguồn hiện diện trong Stremio khi host chỉ cung cấp player embed công khai.
           streams.push({
             name: movie.name || candidate.name || title,
-            title: `NguonC • ${server.server_name || "Server"} • ${ep.name || "Full"} • Mở trình duyệt`,
+            title: `NguonC • ${server.server_name || "Server"}${ep.name && !/^full$/i.test(String(ep.name).trim()) ? ` • ${ep.name}` : ""} • Mở trình duyệt`,
             externalUrl: embed
           });
           console.log(`NguonC embed-only stream retained: ${candidate.slug}`);
