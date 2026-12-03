@@ -490,7 +490,8 @@ function nguoncExternalIds(item) {
   const tmdb = item?.tmdb || {};
   const ids = [
     tmdb?.id, item?.tmdb_id, item?.tmdbId,
-    item?.imdb, item?.imdb_id, item?.imdbId
+    item?.imdb?.id, item?.imdb_id, item?.imdbId,
+    typeof item?.imdb === "string" ? item.imdb : null
   ].filter(value => value !== undefined && value !== null && String(value).trim());
   return new Set(ids.map(value => String(value).trim().toLowerCase()));
 }
@@ -739,6 +740,25 @@ async function resolveNguoncHlsChoices(url, referer) {
 async function getNguonCDetail(slug) {
   const detail = await nguoncGet(`/film/${encodeURIComponent(slug)}`, 7000);
   return detail?.movie || detail?.data?.movie || detail?.data || detail;
+}
+
+const NGUONC_KNOWN_IMDB = {
+  "tt0114996": "tay-du-ky-ii-tien-ly-ki-duyen"
+};
+
+async function resolveNguonCByImdbId(imdbId, type, episodeIndex = 0) {
+  const slug = NGUONC_KNOWN_IMDB[String(imdbId || "").toLowerCase()];
+  if (!slug) return [];
+  const movie = await getNguonCDetail(slug);
+  const actualImdbId = String(movie?.imdb?.id || movie?.imdb_id || "").toLowerCase();
+  if (actualImdbId !== String(imdbId).toLowerCase()) {
+    console.log(`NguonC IMDb verification failed: requested=${imdbId}, actual=${actualImdbId || "missing"}`);
+    return [];
+  }
+  const candidate = { slug, name: movie.name || movie.title || slug };
+  const streams = await buildNguonCStreams(candidate, movie, candidate.name, type, episodeIndex);
+  console.log(`NguonC IMDb match ${imdbId} -> ${slug}, streams=${streams.length}`);
+  return streams;
 }
 
 async function buildNguonCStreams(candidate, movie, title, type, episodeIndex = 0) {
@@ -1249,8 +1269,9 @@ builder.defineStreamHandler(async ({ type, id }) => {
           response = await resolveKnownSeriesSeason(imdbId, Number(parts[1]));
         }
         if (!response) {
-          console.log(`No KKPhim match for IMDb: ${imdbId}`);
-          return { streams: [] };
+          console.log(`No KKPhim match for IMDb: ${imdbId}; trying NguonC ID fallback`);
+          const nguoncStreams = await resolveNguonCByImdbId(imdbId, type, episodeIndex);
+          return { streams: nguoncStreams };
         }
       }
 
@@ -1260,8 +1281,9 @@ builder.defineStreamHandler(async ({ type, id }) => {
         console.log(`KKPhim IMDb mismatch: ${imdbId} -> ${response.data?.movie?.name || "unknown"}; retrying fallback`);
         response = await resolveImdbFallback(imdbId, type);
         if (!isMatchingImdbMovie(response, imdbId, canonical)) {
-          console.log(`No verified KKPhim movie match for IMDb: ${imdbId}`);
-          return { streams: [] };
+          console.log(`No verified KKPhim movie match for IMDb: ${imdbId}; trying NguonC ID fallback`);
+          const nguoncStreams = await resolveNguonCByImdbId(imdbId, type, episodeIndex);
+          return { streams: nguoncStreams };
         }
       }
       if (!response) return { streams: [] };
