@@ -4,6 +4,7 @@ const express = require("express");
 const axios = require("axios");
 const http2 = require("http2");
 const crypto = require("crypto");
+const { spawnSync } = require("child_process");
 const API = "https://phimapi.com";
 const GENRES = {
   "hanh-dong": "Hành động",
@@ -471,53 +472,38 @@ async function nguoncGet(path, timeout = 6000) {
 
 async function nguoncHttp2(url, { method = "GET", headers = {}, body = "", timeout = 9000, redirects = 2 } = {}) {
   const target = new URL(url);
-  return new Promise((resolve, reject) => {
-    const client = http2.connect(target.origin);
-    let settled = false;
-    const finish = (err, result) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      client.close();
-      if (err) reject(err); else resolve(result);
-    };
-    const timer = setTimeout(() => finish(new Error("HTTP/2 timeout")), timeout);
-    client.on("error", error => finish(error));
-    const req = client.request({
-      ":method": method,
-      ":path": target.pathname + target.search,
-      "user-agent": NGUONC_UA,
-      "accept": "*/*",
-      ...Object.fromEntries(Object.entries(headers).map(([k,v]) => [k.toLowerCase(), v]))
-    });
-    const chunks = [];
-    let status = 0;
-    let responseHeaders = {};
-    req.on("response", h => {
-      status = Number(h[":status"] || 0);
-      responseHeaders = h;
-    });
-    req.on("data", chunk => chunks.push(chunk));
-    req.on("end", async () => {
-      const text = Buffer.concat(chunks).toString("utf8");
-      if ([301,302,303,307,308].includes(status) && responseHeaders.location && redirects > 0) {
-        finish(null, { status, text, headers: responseHeaders, redirect: responseHeaders.location });
-      } else if (status >= 200 && status < 300) {
-        finish(null, { status, text, headers: responseHeaders });
-      } else {
-        finish(new Error(`HTTP/2 ${status}: ${text.slice(0, 500)}`));
-      }
-    });
-    req.on("error", error => finish(error));
-    if (body) req.write(body);
-    req.end();
-  }).then(async result => {
-    if (result.redirect && redirects > 0) {
-      const next = new URL(result.redirect, target).toString();
-      return nguoncHttp2(next, { method: statusRedirectMethod(result.status, method), headers, body: result.status === 303 ? "" : body, timeout, redirects: redirects - 1 });
-    }
-    return result;
-  });
+  const args = ["--http2", "--compressed", "-sS", "-D", "-", "-o", "-", "-w", "\\n__KKPHIM_STATUS__%{http_code}", "--max-time", String(Math.ceil(timeout / 1000))];
+  if (method !== "GET") args.push("-X", method);
+  const mergedHeaders = { "User-Agent": NGUONC_UA, "Accept": "*/*", ...headers };
+  for (const [key, value] of Object.entries(mergedHeaders)) args.push("-H", `${key}: ${value}`);
+  if (body) args.push("--data-binary", body);
+  args.push(url);
+
+  const result = spawnSync("curl", args, { encoding: "utf8", timeout: timeout + 3000, maxBuffer: 8 * 1024 * 1024 });
+  if (result.error) throw new Error(`curl HTTP/2 failed: ${result.error.message}`);
+  if (result.status !== 0) throw new Error(`curl HTTP/2 failed: ${String(result.stderr || "").slice(0, 400)}`);
+  const raw = String(result.stdout || "");
+  const marker = "\\n__KKPHIM_STATUS__";
+  const markerAt = raw.lastIndexOf(marker);
+  if (markerAt < 0) throw new Error("curl HTTP/2 returned no status marker");
+  const status = Number(raw.slice(markerAt + marker.length).trim());
+  const response = raw.slice(0, markerAt);
+  const headerEnd = response.indexOf("\\r\\n\\r\\n");
+  if (headerEnd < 0) throw new Error("curl HTTP/2 returned malformed headers");
+  const headerText = response.slice(0, headerEnd);
+  const responseBody = response.slice(headerEnd + 4);
+  const responseHeaders = {};
+  for (const line of headerText.split(/\\r?\\n/).slice(1)) {
+    const pos = line.indexOf(":");
+    if (pos > 0) responseHeaders[line.slice(0, pos).trim().toLowerCase()] = line.slice(pos + 1).trim();
+  }
+  if ([301, 302, 303, 307, 308].includes(status) && responseHeaders.location && redirects > 0) {
+    const next = new URL(responseHeaders.location, target).toString();
+    const nextMethod = statusRedirectMethod(status, method);
+    return nguoncHttp2(next, { method: nextMethod, headers, body: status === 303 || nextMethod === "GET" ? "" : body, timeout, redirects: redirects - 1 });
+  }
+  if (status < 200 || status >= 300) throw new Error(`HTTP/2 ${status}: ${responseBody.slice(0, 500)}`);
+  return { status, text: responseBody, headers: responseHeaders };
 }
 
 function statusRedirectMethod(status, method) {
