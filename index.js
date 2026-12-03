@@ -991,7 +991,7 @@ if (/4K|2160/i.test(qualityRaw)) {
     
 // NguonC là nguồn bổ sung riêng để kiểm thử trên nhánh server 2.
 try {
-  const nguoncStreams = await resolveNguonCStreams(movieName, movieYear, type, episodeIndex);
+  const nguoncStreams = await resolveNguonCStreams(movieName, movieYear, type, episodeIndex, response.data.movie?.origin_name || "");
   for (const stream of nguoncStreams) {
     streams.push(stream);
   }
