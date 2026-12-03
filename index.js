@@ -837,7 +837,7 @@ async function extractNguonCEmbed(embed, slug, moviePageUrl = "") {
   return null;
 }
 
-async function resolveNguonCMoviePageUrl(slug) {
+async function resolveNguonCMoviePageUrlUncached(slug) {
   const fallback = `https://phim.nguonc.com/phim/${encodeURIComponent(slug)}`;
   try {
     const response = await axios.get(fallback, {
@@ -861,6 +861,16 @@ async function resolveNguonCMoviePageUrl(slug) {
     console.log(`NguonC movie page lookup failed for ${slug}: ${error.message}`);
     return fallback;
   }
+}
+
+// The canonical movie page URL is stable. Cache it to avoid an extra HTML
+// request before resolving embeds on repeated requests for the same title.
+function resolveNguonCMoviePageUrl(slug) {
+  return cachedRequest(
+    "nguonc:movie-page-url:" + String(slug || ""),
+    10 * 60_000,
+    () => resolveNguonCMoviePageUrlUncached(slug)
+  );
 }
 
 function parseNguoncHlsVariants(playlistText, playlistUrl) {
@@ -938,7 +948,7 @@ async function resolveNguonCByImdbId(imdbId, type, episodeIndex = 0) {
   return streams;
 }
 
-async function buildNguonCStreams(candidate, movie, title, type, episodeIndex = 0) {
+async function buildNguonCStreamsUncached(candidate, movie, title, type, episodeIndex = 0) {
   const servers = Array.isArray(movie?.episodes) ? movie.episodes : [];
   const apiMoviePageUrl = [movie?.url, movie?.link, movie?.movie_url, candidate?.url, candidate?.link]
     .find(value => typeof value === "string" && value.startsWith("http"));
@@ -1001,6 +1011,46 @@ async function buildNguonCStreams(candidate, movie, title, type, episodeIndex = 
 
   return serverResults.flat();
 }
+
+// Very short cache for successfully resolved streams. It speeds up repeat
+// requests and coalesces concurrent Stremio requests without retaining signed
+// HLS URLs long enough to risk serving stale links.
+const nguoncResolvedStreams = new Map();
+function buildNguonCStreams(candidate, movie, title, type, episodeIndex = 0) {
+  const slug = String(candidate?.slug || "");
+  const key = `nguonc:resolved:${slug}:${type}:${episodeIndex}`;
+  const now = Date.now();
+  const cached = nguoncResolvedStreams.get(key);
+  if (cached && cached.expiresAt > now) {
+    console.log(`NguonC resolved-stream cache hit: ${slug} ${type} episode=${episodeIndex + 1}`);
+    return Promise.resolve(cached.streams);
+  }
+  if (cached) nguoncResolvedStreams.delete(key);
+
+  const pendingKey = key + ":pending";
+  const pending = nguoncResolvedStreams.get(pendingKey);
+  if (pending) return pending;
+
+  const promise = buildNguonCStreamsUncached(candidate, movie, title, type, episodeIndex)
+    .then(streams => {
+      if (streams.length) {
+        nguoncResolvedStreams.set(key, { streams, expiresAt: Date.now() + 30_000 });
+      }
+      return streams;
+    })
+    .finally(() => nguoncResolvedStreams.delete(pendingKey));
+  nguoncResolvedStreams.set(pendingKey, promise);
+
+  if (nguoncResolvedStreams.size > 300) {
+    for (const [cacheKey, entry] of nguoncResolvedStreams) {
+      if (cacheKey.endsWith(":pending")) continue;
+      if (!entry || entry.expiresAt <= now) nguoncResolvedStreams.delete(cacheKey);
+      if (nguoncResolvedStreams.size <= 240) break;
+    }
+  }
+  return promise;
+}
+
 // NguonC catalog index: built in the background from the paginated update feed.
 // It is an additive lookup layer; existing KKPhim search and stream resolution stay intact.
 const nguoncCatalogIndex = new Map();
