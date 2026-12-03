@@ -620,11 +620,10 @@ function nguoncDirectSlugCandidates(names = []) {
     .filter(Boolean)
     .map(name => String(name)
       .replace(/đ/g, "d").replace(/Đ/g, "D")
-      .normalize("NFD").replace(/[\\u0300-\\u036f]/g, "")
+      .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
       .toLowerCase()
-      .replace(/\\b(?:phan|season|mua)\\s*\\d+\\b/g, " ")
-      .replace(/\\b(?:part|season)\\s*\\d+\\b/g, " ")
-      .replace(/\\s+/g, " ")
+      .replace(/\b(?:phan|season|mua|part)\s*\d+\b/g, " ")
+      .replace(/\s+/g, " ")
       .trim()
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/^-+|-+$/g, ""))
@@ -1096,22 +1095,8 @@ async function resolveNguonCStreams(title, year, type, episodeIndex = 0, origina
   const queries = nguoncSearchQueries([title, originalTitle, ...aliasNames], year);
   const candidatesBySlug = new Map();
 
-  // Consult the locally built catalog index first; live search remains as a
-  // fallback so newly added titles can still resolve before the next refresh.
-  const indexedCandidates = findNguoncIndexedCandidates(
-    [title, originalTitle, ...aliasNames],
-    year,
-    type,
-    requestedSeason,
-    wantedIds
-  );
-  for (const item of indexedCandidates) {
-    candidatesBySlug.set(item.slug, item);
-  }
-  if (indexedCandidates.length) {
-    console.log(`NguonC index matched ${indexedCandidates.length} candidate(s) for "${title}"`);
-  }
-
+  // Keep the proven live-search path as the primary resolver.
+  // The catalog index is added only as a supplemental source after live search.
   const searchResults = await Promise.allSettled(
     queries.map(async query => ({
       query,
@@ -1154,6 +1139,27 @@ async function resolveNguonCStreams(title, year, type, episodeIndex = 0, origina
         candidatesBySlug.set(item.slug, { ...item, _nguoncScore: score, _nguoncYearDistance: yearDistance, _nguoncIdMatch: idMatch });
       }
     }
+  }
+
+  // Supplement live results with indexed candidates; IDs alone are never
+  // sufficient to accept a different title.
+  const indexedCandidates = findNguoncIndexedCandidates(
+    [title, originalTitle, ...aliasNames],
+    year,
+    type,
+    requestedSeason,
+    wantedIds
+  );
+  for (const item of indexedCandidates) {
+    const titleScore = nguoncIndexScore(item, [title, originalTitle, ...aliasNames]);
+    if (titleScore < 0.72) continue;
+    const previous = candidatesBySlug.get(item.slug);
+    if (!previous || item._nguoncScore > previous._nguoncScore) {
+      candidatesBySlug.set(item.slug, { ...item, _fromNguoncIndex: true });
+    }
+  }
+  if (indexedCandidates.length) {
+    console.log(`NguonC index supplemental candidates for "${title}": ${indexedCandidates.length}`);
   }
 
   const candidates = [...candidatesBySlug.values()]
