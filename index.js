@@ -576,12 +576,32 @@ function nguoncSearchQueries(names = [], year = "") {
 
 function nguoncExternalIds(item) {
   const tmdb = item?.tmdb || {};
+  const imdb = item?.imdb || {};
   const ids = [
-    tmdb?.id, item?.tmdb_id, item?.tmdbId,
-    item?.imdb?.id, item?.imdb_id, item?.imdbId,
+    tmdb?.id, tmdb?.tmdb_id, item?.tmdb_id, item?.tmdbId,
+    tmdb?.imdb_id, tmdb?.imdb, imdb?.id, imdb?.imdb_id,
+    item?.imdb_id, item?.imdbId,
+    typeof imdb === "string" ? imdb : null,
     typeof item?.imdb === "string" ? item.imdb : null
   ].filter(value => value !== undefined && value !== null && String(value).trim());
   return new Set(ids.map(value => String(value).trim().toLowerCase()));
+}
+
+function nguoncTitleAliases(movie, canonical = null) {
+  const tmdb = movie?.tmdb || {};
+  const values = [
+    movie?.name, movie?.origin_name, movie?.title, movie?.original_title,
+    tmdb?.name, tmdb?.original_name, tmdb?.title, tmdb?.original_title,
+    canonical?.title
+  ];
+  return [...new Set(values.filter(value => typeof value === "string" && value.trim()).map(value => value.trim()))];
+}
+
+function nguoncWantedIds(imdbId, tmdbId, movie) {
+  const ids = new Set(nguoncExternalIds(movie));
+  if (imdbId) ids.add(String(imdbId).trim().toLowerCase());
+  if (tmdbId) ids.add(String(tmdbId).trim().toLowerCase());
+  return ids;
 }
 
 function nguoncHasMatchingId(item, wantedIds) {
@@ -917,9 +937,9 @@ async function buildNguonCStreams(candidate, movie, title, type, episodeIndex = 
   }
   return streams;
 }
-async function resolveNguonCStreams(title, year, type, episodeIndex = 0, originalTitle = "", requestedSeason = null) {
-  if (!title && !originalTitle) return [];
-  const queries = nguoncSearchQueries([title, originalTitle], year);
+async function resolveNguonCStreams(title, year, type, episodeIndex = 0, originalTitle = "", requestedSeason = null, aliasNames = [], wantedIds = new Set()) {
+  if (!title && !originalTitle && !aliasNames.length) return [];
+  const queries = nguoncSearchQueries([title, originalTitle, ...aliasNames], year);
   const candidatesBySlug = new Map();
 
   const searchResults = await Promise.allSettled(
@@ -946,8 +966,9 @@ async function resolveNguonCStreams(title, year, type, episodeIndex = 0, origina
           continue;
         }
       }
+      const idMatch = wantedIds.size > 0 && nguoncHasMatchingId(item, wantedIds);
       const titleScore = nguoncTitleScore(item, queries);
-      if (titleScore < 0.72) continue;
+      if (!idMatch && titleScore < 0.72) continue;
       const yearDistance = nguoncYearDistance(item.year, year);
       // Do not pair remakes/reboots with the wrong release year. If both
       // sides provide a year, only accept the same year (or a one-year
@@ -957,10 +978,10 @@ async function resolveNguonCStreams(title, year, type, episodeIndex = 0, origina
         continue;
       }
       const yearBonus = yearDistance === 0 ? 0.08 : yearDistance === 1 ? 0.04 : 0;
-      const score = titleScore + yearBonus;
+      const score = (idMatch ? 2 : 0) + titleScore + yearBonus;
       const previous = candidatesBySlug.get(item.slug);
-      if (!previous || score > previous.score) {
-        candidatesBySlug.set(item.slug, { ...item, _nguoncScore: score, _nguoncYearDistance: yearDistance });
+      if (!previous || score > previous._nguoncScore) {
+        candidatesBySlug.set(item.slug, { ...item, _nguoncScore: score, _nguoncYearDistance: yearDistance, _nguoncIdMatch: idMatch });
       }
     }
   }
@@ -973,7 +994,7 @@ async function resolveNguonCStreams(title, year, type, episodeIndex = 0, origina
     console.log(`NguonC no title match: "${title}" / "${originalTitle}", year=${year || "unknown"}`);
     return [];
   }
-  console.log(`NguonC ranked candidates: ${candidates.map(item => `${item.slug}(${item._nguoncScore.toFixed(2)},yearDiff=${item._nguoncYearDistance})`).join(", ")}`);
+  console.log(`NguonC ranked candidates: ${candidates.map(item => `${item.slug}(${item._nguoncScore.toFixed(2)},idMatch=${!!item._nguoncIdMatch},yearDiff=${item._nguoncYearDistance})`).join(", ")}`);
 
   // Fetch ranked details concurrently, but resolve playback only for the
   // best candidate first to avoid unnecessary HLS requests and NguonC 429s.
