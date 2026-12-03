@@ -427,7 +427,7 @@ async function resolveMatchingSeason(sourceMovie, season) {
 const NGUONC_API = "https://phim.nguonc.com/api";
 
 function episodeNumber(value) {
-  const match = String(value || "").match(/(?:tap|episode|ep)?\\s*(\\d+)/i);
+  const match = String(value || "").match(/(?:tap|episode|ep)?\s*(\d+)/i);
   return match ? Number(match[1]) : null;
 }
 
@@ -470,7 +470,7 @@ async function resolveNguonCStreams(title, year, type, episodeIndex = 0) {
         // Chỉ nhận link HLS trực tiếp đã có sẵn; không trả embed chưa giải mã
         // để tránh Stremio mở trang web thay vì phát video.
         let url = ep.m3u8 || ep.link_m3u8 || "";
-        if (!url && /^https?:\\/\\//i.test(ep.embed || "")) {
+        if (!url && /^https?:\/\//i.test(ep.embed || "")) {
           try {
             const origin = new URL(ep.embed).origin;
             const html = await axios.get(ep.embed, {
@@ -481,7 +481,7 @@ async function resolveNguonCStreams(title, year, type, episodeIndex = 0) {
                 Origin: "https://phim.nguonc.com"
               }
             });
-            const direct = String(html.data || "").match(/https?:\\/\\/[^"'\\s]+?\\.m3u8(?:\\?[^"'\\s]*)?/i);
+            const direct = String(html.data || "").match(/https?:\/\/[^"'\s]+?\.m3u8(?:\?[^"'\s]*)?/i);
             if (direct) url = direct[0];
             const obf = String(html.data || "").match(/data-obf=["']([^"']+)["']/i);
             if (!url && obf) {
@@ -492,7 +492,7 @@ async function resolveNguonCStreams(title, year, type, episodeIndex = 0) {
             }
           } catch (_) {}
         }
-        if (!url || !/^https?:\\/\\//i.test(url)) continue;
+        if (!url || !/^https?:\/\//i.test(url)) continue;
 
         streams.push({
           name: movie.name || candidate.name || title,
