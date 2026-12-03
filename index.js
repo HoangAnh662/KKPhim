@@ -166,17 +166,23 @@ function isMatchingImdbMovie(response, imdbId, canonical) {
   if (explicitImdb && explicitImdb.match(/tt\d+/i)?.[0].toLowerCase() !== imdbId.toLowerCase()) return false;
 
   const candidateTmdb = String(movie.tmdb?.id || movie.tmdb_id || movie.tmdbId || "");
-  if (canonical?.tmdbId && candidateTmdb && candidateTmdb !== String(canonical.tmdbId)) return false;
   if (canonical?.tmdbId && candidateTmdb === String(canonical.tmdbId)) return true;
 
+  // Some KKPhim records carry stale or mismatched TMDB IDs even when the
+  // localized/original title and release year identify the exact IMDb title.
+  // An explicit conflicting IMDb ID remains a hard rejection above.
   if (canonical?.title) {
     const wanted = normalizeText(canonical.title);
     const names = [movie.name, movie.origin_name].filter(Boolean);
     const nameMatches = names.some(name => normalizeText(name) === wanted);
-    const yearMatchesCanonical = !canonical.year || !movie.year || Number(movie.year) === Number(canonical.year);
+    const hasBothYears = canonical.year && movie.year;
+    const yearMatchesCanonical = !hasBothYears || Number(movie.year) === Number(canonical.year);
+    if (candidateTmdb && canonical.tmdbId && candidateTmdb !== String(canonical.tmdbId)) {
+      console.log(`KKPhim TMDB ID differs for ${imdbId}: expected=${canonical.tmdbId}, actual=${candidateTmdb}; title/year verification=${nameMatches && yearMatchesCanonical}`);
+    }
     return nameMatches && yearMatchesCanonical;
   }
-  return true;
+  return !canonical?.tmdbId || !candidateTmdb || candidateTmdb === String(canonical.tmdbId);
 }
 
 async function resolveImdbFallback(imdbId, type) {
