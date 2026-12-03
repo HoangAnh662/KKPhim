@@ -889,7 +889,14 @@ async function resolveNguonCStreams(title, year, type, episodeIndex = 0, origina
       const titleScore = nguoncTitleScore(item, queries);
       if (titleScore < 0.72) continue;
       const yearDistance = nguoncYearDistance(item.year, year);
-      const yearBonus = yearDistance === 0 ? 0.08 : yearDistance === 1 ? 0.04 : yearDistance === 99 ? 0 : -Math.min(yearDistance * 0.015, 0.15);
+      // Do not pair remakes/reboots with the wrong release year. If both
+      // sides provide a year, only accept the same year (or a one-year
+      // metadata discrepancy); title similarity alone is not sufficient.
+      if (yearDistance !== 99 && yearDistance > 1) {
+        console.log(`NguonC rejected "${item.slug}" for "${title}": year mismatch requested=${year}, candidate=${item.year}`);
+        continue;
+      }
+      const yearBonus = yearDistance === 0 ? 0.08 : yearDistance === 1 ? 0.04 : 0;
       const score = titleScore + yearBonus;
       const previous = candidatesBySlug.get(item.slug);
       if (!previous || score > previous.score) {
