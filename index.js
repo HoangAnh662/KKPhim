@@ -1091,18 +1091,23 @@ async function refreshNguonCIndexHead() {
 }
 
 async function resolveNguonCStreams(title, year, type, episodeIndex = 0, originalTitle = "", requestedSeason = null, aliasNames = [], wantedIds = new Set()) {
+  const perfStartedAt = Date.now();
+  const perf = { searchMs: 0, indexMs: 0, detailMs: 0, playbackMs: 0, queries: 0, candidates: 0, streams: 0 };
   if (!title && !originalTitle && !aliasNames.length) return [];
   const queries = nguoncSearchQueries([title, originalTitle, ...aliasNames], year);
   const candidatesBySlug = new Map();
 
   // Keep the proven live-search path as the primary resolver.
   // The catalog index is added only as a supplemental source after live search.
+  const searchStartedAt = Date.now();
+  perf.queries = queries.length;
   const searchResults = await Promise.allSettled(
     queries.map(async query => ({
       query,
       payload: await nguoncGet(`/films/search?keyword=${encodeURIComponent(query)}&page=1`, 6000)
     }))
   );
+  perf.searchMs = Date.now() - searchStartedAt;
   for (let index = 0; index < searchResults.length; index++) {
     const result = searchResults[index];
     const query = queries[index];
@@ -1143,6 +1148,7 @@ async function resolveNguonCStreams(title, year, type, episodeIndex = 0, origina
 
   // Supplement live results with indexed candidates; IDs alone are never
   // sufficient to accept a different title.
+  const indexStartedAt = Date.now();
   const indexedCandidates = findNguoncIndexedCandidates(
     [title, originalTitle, ...aliasNames],
     year,
@@ -1150,6 +1156,7 @@ async function resolveNguonCStreams(title, year, type, episodeIndex = 0, origina
     requestedSeason,
     wantedIds
   );
+  perf.indexMs = Date.now() - indexStartedAt;
   for (const item of indexedCandidates) {
     const titleScore = nguoncIndexScore(item, [title, originalTitle, ...aliasNames]);
     if (titleScore < 0.72) continue;
@@ -1206,16 +1213,20 @@ async function resolveNguonCStreams(title, year, type, episodeIndex = 0, origina
     }
   }
   if (!candidates.length) {
+    console.log(`[KKPHIM_PERF] nguonc total=${Date.now() - perfStartedAt}ms search=${perf.searchMs}ms index=${perf.indexMs}ms queries=${perf.queries} candidates=0 streams=0 result=no_match`);
     console.log(`NguonC no title match: "${title}" / "${originalTitle}", year=${year || "unknown"}`);
     return [];
   }
+  perf.candidates = candidates.length;
   console.log(`NguonC ranked candidates: ${candidates.map(item => `${item.slug}(${item._nguoncScore.toFixed(2)},idMatch=${!!item._nguoncIdMatch},yearDiff=${item._nguoncYearDistance})`).join(", ")}`);
 
   // Fetch ranked details concurrently, but resolve playback only for the
   // best candidate first to avoid unnecessary HLS requests and NguonC 429s.
+  const detailStartedAt = Date.now();
   const detailResults = await Promise.allSettled(candidates.map(candidate =>
     getNguonCDetail(candidate.slug)
   ));
+  perf.detailMs = Date.now() - detailStartedAt;
   for (let i = 0; i < detailResults.length; i++) {
     const result = detailResults[i];
     if (result.status === "rejected") {
@@ -1231,8 +1242,12 @@ async function resolveNguonCStreams(title, year, type, episodeIndex = 0, origina
     }
     console.log(`NguonC detail "${candidates[i].slug}" -> ${Array.isArray(movie?.episodes) ? movie.episodes.length : 0} server(s)`);
     try {
+      const playbackStartedAt = Date.now();
       const streams = await buildNguonCStreams(candidates[i], movie, title, type, episodeIndex);
+      perf.playbackMs += Date.now() - playbackStartedAt;
       if (streams.length) {
+        perf.streams = streams.length;
+        console.log(`[KKPHIM_PERF] nguonc total=${Date.now() - perfStartedAt}ms search=${perf.searchMs}ms index=${perf.indexMs}ms detail=${perf.detailMs}ms playback=${perf.playbackMs}ms queries=${perf.queries} candidates=${perf.candidates} streams=${perf.streams} result=ok`);
         console.log(`NguonC matched "${title}" -> ${candidates[i].slug}, returned ${streams.length} stream(s)`);
         return streams;
       }
@@ -1241,6 +1256,7 @@ async function resolveNguonCStreams(title, year, type, episodeIndex = 0, origina
       console.log(`NguonC stream resolve failed for ${candidates[i].slug}: ${error.message}`);
     }
   }
+  console.log(`[KKPHIM_PERF] nguonc total=${Date.now() - perfStartedAt}ms search=${perf.searchMs}ms index=${perf.indexMs}ms detail=${perf.detailMs}ms playback=${perf.playbackMs}ms queries=${perf.queries} candidates=${perf.candidates} streams=0 result=unplayable`);
   return [];
 }
 
@@ -1570,6 +1586,7 @@ builder.defineMetaHandler(async ({ type, id }) => {
 // =========================
 
 builder.defineStreamHandler(async ({ type, id }) => {
+  const streamStartedAt = Date.now();
   try {
     let response;
     let episodeIndex = 0;
@@ -1792,12 +1809,14 @@ try {
   for (const stream of nguoncStreams) {
     streams.push(stream);
   }
+  console.log(`[KKPHIM_PERF] stream idType=${id.split(":")[0]} type=${type} total=${Date.now() - streamStartedAt}ms kkphimStreams=${streams.length - nguoncStreams.length} nguoncStreams=${nguoncStreams.length} result=${streams.length ? "ok" : "empty"}`);
 } catch (nguoncError) {
   console.log("NguonC stream fallback error:", nguoncError.message);
 }
 return { streams };
 
   } catch (error) {
+    console.log(`[KKPHIM_PERF] stream idType=${String(id || "").split(":")[0]} type=${type} total=${Date.now() - streamStartedAt}ms result=error`);
     console.error(
       "Stream error:",
       error.response?.status || "",
