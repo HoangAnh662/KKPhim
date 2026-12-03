@@ -4,7 +4,7 @@ const express = require("express");
 const axios = require("axios");
 const http2 = require("http2");
 const crypto = require("crypto");
-const { spawnSync } = require("child_process");
+const { spawn } = require("child_process");
 const API = "https://phimapi.com";
 
 // Small in-memory cache: reduces repeated API round-trips and coalesces
@@ -673,10 +673,45 @@ async function nguoncHttp2(url, { method = "GET", headers = {}, body = "", timeo
   if (body) args.push("--data-binary", body);
   args.push(url);
 
-  const result = spawnSync("curl", args, { encoding: "utf8", timeout: timeout + 3000, maxBuffer: 8 * 1024 * 1024 });
-  if (result.error) throw new Error(`curl HTTP/2 failed: ${result.error.message}`);
-  if (result.status !== 0) throw new Error(`curl HTTP/2 failed: ${String(result.stderr || "").slice(0, 400)}`);
-  const raw = String(result.stdout || "");
+  // Use asynchronous child_process.spawn so independent NguonC server
+  // requests can overlap instead of blocking the Node.js event loop.
+  const raw = await new Promise((resolve, reject) => {
+    const child = spawn("curl", args, { stdio: ["ignore", "pipe", "pipe"] });
+    const stdout = [];
+    const stderr = [];
+    let stdoutBytes = 0;
+    let timedOut = false;
+    let overflow = false;
+    const maxBytes = 8 * 1024 * 1024;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    }, timeout + 3000);
+
+    child.stdout.on("data", chunk => {
+      stdoutBytes += chunk.length;
+      if (stdoutBytes > maxBytes) {
+        overflow = true;
+        child.kill("SIGKILL");
+        return;
+      }
+      stdout.push(chunk);
+    });
+    child.stderr.on("data", chunk => {
+      if (Buffer.concat(stderr).length < 16 * 1024) stderr.push(chunk);
+    });
+    child.on("error", error => {
+      clearTimeout(timer);
+      reject(new Error(`curl HTTP/2 failed: ${error.message}`));
+    });
+    child.on("close", code => {
+      clearTimeout(timer);
+      if (timedOut) return reject(new Error("curl HTTP/2 timed out"));
+      if (overflow) return reject(new Error("curl HTTP/2 response exceeded 8 MB"));
+      if (code !== 0) return reject(new Error(`curl HTTP/2 failed: ${Buffer.concat(stderr).toString("utf8").slice(0, 400)}`));
+      resolve(Buffer.concat(stdout).toString("utf8"));
+    });
+  });
   const marker = "\n__KKPHIM_STATUS__";
   const markerAt = raw.lastIndexOf(marker);
   if (markerAt < 0) throw new Error("curl HTTP/2 returned no status marker");
