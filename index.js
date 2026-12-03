@@ -10,6 +10,39 @@ const API = "https://phimapi.com";
 // Small in-memory cache: reduces repeated API round-trips and coalesces
 // simultaneous requests for the same resource. Failed requests are not cached.
 const responseCache = new Map();
+const missingKkphimSlugs = new Map();
+const KKPHIM_MISSING_TTL_MS = 15 * 60_000;
+
+function isKnownMissingKkphimSlug(slug) {
+  const expiresAt = missingKkphimSlugs.get(slug);
+  if (!expiresAt) return false;
+  if (expiresAt <= Date.now()) {
+    missingKkphimSlugs.delete(slug);
+    return false;
+  }
+  return true;
+}
+
+function rememberMissingKkphimSlug(slug) {
+  if (!slug) return;
+  missingKkphimSlugs.set(slug, Date.now() + KKPHIM_MISSING_TTL_MS);
+  if (missingKkphimSlugs.size > 1000) {
+    const now = Date.now();
+    for (const [key, expiresAt] of missingKkphimSlugs) {
+      if (expiresAt <= now) missingKkphimSlugs.delete(key);
+      if (missingKkphimSlugs.size <= 800) break;
+    }
+  }
+}
+
+function filterKnownMissingKkphimMetas(metas) {
+  return (Array.isArray(metas) ? metas : []).filter(meta => {
+    if (!meta?.id?.startsWith("kkphim:")) return true;
+    const slug = meta.id.slice("kkphim:".length).split(":")[0];
+    return !isKnownMissingKkphimSlug(slug);
+  });
+}
+
 function cachedRequest(key, ttlMs, loader) {
   const now = Date.now();
   const existing = responseCache.get(key);
@@ -552,6 +585,16 @@ function nguoncYearDistance(candidateYear, requestedYear) {
   return candidate && requested ? Math.abs(candidate - requested) : 99;
 }
 
+function nguoncSeason(item) {
+  const explicit = Number(item?.season_number ?? item?.seasonNumber ?? item?.season);
+  if (Number.isInteger(explicit) && explicit > 0) return explicit;
+  return extractSeason({
+    name: item?.name || item?.title,
+    origin_name: item?.original_name,
+    slug: item?.slug
+  });
+}
+
 async function nguoncGet(path, timeout = 6000) {
   const ttl = path.startsWith("/films/search") ? 45_000 : path.startsWith("/film/") ? 5 * 60_000 : 30_000;
   return cachedRequest("nguonc:" + path, ttl, async () => {
@@ -864,7 +907,7 @@ async function buildNguonCStreams(candidate, movie, title, type, episodeIndex = 
   }
   return streams;
 }
-async function resolveNguonCStreams(title, year, type, episodeIndex = 0, originalTitle = "") {
+async function resolveNguonCStreams(title, year, type, episodeIndex = 0, originalTitle = "", requestedSeason = null) {
   if (!title && !originalTitle) return [];
   const queries = nguoncSearchQueries([title, originalTitle]);
   const candidatesBySlug = new Map();
@@ -886,6 +929,13 @@ async function resolveNguonCStreams(title, year, type, episodeIndex = 0, origina
     console.log(`NguonC search "${query}" -> ${items.length} result(s)`);
     for (const item of items) {
       if (!item?.slug) continue;
+      if (type === "series" && Number.isInteger(requestedSeason) && requestedSeason > 0) {
+        const candidateSeason = nguoncSeason(item);
+        if (candidateSeason !== requestedSeason) {
+          console.log(`NguonC season rejected "${item.slug}" for "${title}": requested=S${requestedSeason}, candidate=${candidateSeason ?? "unknown"}`);
+          continue;
+        }
+      }
       const titleScore = nguoncTitleScore(item, queries);
       if (titleScore < 0.72) continue;
       const yearDistance = nguoncYearDistance(item.year, year);
@@ -927,6 +977,12 @@ async function resolveNguonCStreams(title, year, type, episodeIndex = 0, origina
       continue;
     }
     const movie = result.value;
+    const detailSeason = nguoncSeason({ name: movie?.name || movie?.title, original_name: movie?.original_name, slug: candidates[i].slug, season: movie?.season, season_number: movie?.season_number });
+    if (type === "series" && Number.isInteger(requestedSeason) && requestedSeason > 0 &&
+        detailSeason !== null && detailSeason !== requestedSeason) {
+      console.log(`NguonC detail season rejected "${candidates[i].slug}": requested=S${requestedSeason}, detail=S${detailSeason}`);
+      continue;
+    }
     console.log(`NguonC detail "${candidates[i].slug}" -> ${Array.isArray(movie?.episodes) ? movie.episodes.length : 0} server(s)`);
     try {
       const streams = await buildNguonCStreams(candidates[i], movie, title, type, episodeIndex);
@@ -986,7 +1042,7 @@ if (id?.startsWith("genre-")) {
     description: movie.origin_name || ""
   }));
 
-  return { metas };
+  return { metas: filterKnownMissingKkphimMetas(metas) };
 }
     // =========================
     // SEARCH
@@ -1013,6 +1069,7 @@ if (id?.startsWith("genre-")) {
       }));
 
       const filteredKkphim = await filterSearchResult({ type, extra }, { metas });
+      const safeKkphimMetas = filterKnownMissingKkphimMetas(filteredKkphim.metas);
       let nguoncMetas = [];
       try {
         const relatedKkphim = items.filter(movie =>
@@ -1087,7 +1144,7 @@ if (id?.startsWith("genre-")) {
       } catch (error) {
         console.log(`NguonC catalog search failed for "${search}": ${error.message}`);
       }
-      return { metas: [...filteredKkphim.metas, ...nguoncMetas] };
+      return { metas: [...safeKkphimMetas, ...nguoncMetas] };
     }
 
     // =========================
@@ -1127,7 +1184,7 @@ const metas = uniqueItems.map(movie => ({
   description: movie.origin_name || ""
 }));
 
-    return { metas };
+    return { metas: filterKnownMissingKkphimMetas(metas) };
 
   } catch (error) {
     console.error("Catalog error:", error.message);
@@ -1183,7 +1240,7 @@ builder.defineMetaHandler(async ({ type, id }) => {
 
     const slug = id.slice("kkphim:".length).split(":")[0];
 
-    if (!slug) {
+    if (!slug || isKnownMissingKkphimSlug(slug)) {
       return { meta: null };
     }
 
@@ -1194,8 +1251,10 @@ builder.defineMetaHandler(async ({ type, id }) => {
     const movie = response.data.movie;
 
     if (!movie) {
+      rememberMissingKkphimSlug(slug);
       return { meta: null };
     }
+    missingKkphimSlugs.delete(slug);
 
     const meta = {
       id,
@@ -1246,6 +1305,11 @@ builder.defineMetaHandler(async ({ type, id }) => {
 
   } catch (error) {
 
+    if (id?.startsWith("kkphim:") && error.response?.status === 404) {
+      const slug = id.slice("kkphim:".length).split(":")[0];
+      rememberMissingKkphimSlug(slug);
+      console.log(`KKPhim marked missing slug after 404: ${slug}`);
+    }
     console.error("Meta error:", JSON.stringify({ id, type, status: error.response?.status || null, url: error.config?.url || null, message: error.message }));
 
     return { meta: null };
@@ -1457,7 +1521,17 @@ if (/4K|2160/i.test(qualityRaw)) {
     
 // NguonC là nguồn bổ sung riêng để kiểm thử trên nhánh server 2.
 try {
-  const nguoncStreams = await resolveNguonCStreams(movieName, movieYear, type, episodeIndex, response.data.movie?.origin_name || "");
+  const requestedNguonSeason = type === "series" && id.startsWith("tt")
+  ? Number(id.split(":")[1])
+  : null;
+  const nguoncStreams = await resolveNguonCStreams(
+    movieName,
+    movieYear,
+    type,
+    episodeIndex,
+    response.data.movie?.origin_name || "",
+    requestedNguonSeason
+  );
   for (const stream of nguoncStreams) {
     streams.push(stream);
   }
