@@ -1012,13 +1012,18 @@ function findNguoncIndexedCandidates(wantedNames, year, type, requestedSeason, w
   const results = [];
   for (const item of nguoncCatalogIndex.values()) {
     if (!item?.slug) continue;
+    // Keep the index lookup consistent with live search: never attach a movie
+    // to a series (or a series to a movie), even when external IDs collide.
+    const itemType = /series|tv|phim bo/i.test(String(item.type || item.category || "")) ? "series" : "movie";
+    if (type && itemType !== type) continue;
     if (type === "series" && Number.isInteger(requestedSeason) && requestedSeason > 0) {
       const season = nguoncSeason(item);
       if (season !== null && season !== requestedSeason) continue;
     }
     const idMatch = wantedIds.size > 0 && nguoncHasMatchingId(item, wantedIds);
     const titleScore = nguoncIndexScore(item, wantedNames);
-    if (!idMatch && titleScore < 0.72) continue;
+    // IDs are a ranking signal only; they must not bypass title validation.
+    if (titleScore < 0.72) continue;
     const yearDistance = nguoncYearDistance(item.year, year);
     if (yearDistance !== 99 && yearDistance > 1) continue;
     const yearBonus = yearDistance === 0 ? 0.08 : yearDistance === 1 ? 0.04 : 0;
