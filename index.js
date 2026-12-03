@@ -526,7 +526,7 @@ function statusRedirectMethod(status, method) {
 
 function decryptNguonCBootstrap(envelope, apiUrl) {
   if (envelope?.format !== "aesgcm-v1") return envelope;
-  const aad = Buffer.from("stream-bootstrap-v1\\n" + apiUrl, "utf8");
+  const aad = Buffer.from("stream-bootstrap-v1\n" + apiUrl, "utf8");
   const key = crypto.createHash("sha256").update(aad).digest();
   const iv = Buffer.from(envelope.iv || "", "hex");
   const packed = Buffer.from(envelope.data || "", "base64");
@@ -539,7 +539,7 @@ function decryptNguonCBootstrap(envelope, apiUrl) {
 }
 
 async function extractNguonCEmbed(embed, slug) {
-  if (!embed || !/^https?:\\/\\//i.test(embed)) return null;
+  if (!embed || !/^https?:\/\//i.test(embed)) return null;
   try {
     const origin = new URL(embed).origin;
     const movieUrl = `https://phim.nguonc.com/phim/${encodeURIComponent(slug)}`;
@@ -547,7 +547,7 @@ async function extractNguonCEmbed(embed, slug) {
       headers: { "referer": movieUrl },
       timeout: 10000
     });
-    const bootstrapMatch = shell.text.match(/<script[^>]+id=["']stream-bootstrap["'][^>]*>([\\s\\S]*?)<\\/script>/i);
+    const bootstrapMatch = shell.text.match(/<script[^>]+id=["']stream-bootstrap["'][^>]*>([\s\S]*?)<\/script>/i);
     if (bootstrapMatch) {
       const bootstrapMeta = JSON.parse(bootstrapMatch[1].trim());
       const apiUrl = bootstrapMeta.api;
@@ -593,7 +593,7 @@ async function extractNguonCEmbed(embed, slug) {
           });
           playlist = JSON.parse(issue.text)?.playlist || "";
         }
-        if (playlist && /^https?:\\/\\//i.test(playlist)) {
+        if (playlist && /^https?:\/\//i.test(playlist)) {
           const probe = await nguoncHttp2(playlist, { headers: { "referer": embed }, timeout: 10000 });
           if (probe.text.trimStart().startsWith("#EXTM3U")) {
             console.log(`NguonC bootstrap ${playlistFormat} resolved playlist for ${slug}`);
@@ -613,7 +613,7 @@ async function extractNguonCEmbed(embed, slug) {
     const obf = html.match(/data-obf=["']([^"']+)["']/i);
     if (obf) {
       const decoded = JSON.parse(Buffer.from(obf[1], "base64").toString("utf8"));
-      if (decoded?.sUb) return { url: `${origin}/${String(decoded.sUb).replace(/^\\/+/, "")}.m3u8`, referer: origin + "/" };
+      if (decoded?.sUb) return { url: `${origin}/${String(decoded.sUb).replace(/^\/+/, "")}.m3u8`, referer: origin + "/" };
     }
   } catch (error) {
     console.log(`NguonC HTTP/2/bootstrap resolve failed: ${error.message}`);
