@@ -675,7 +675,7 @@ async function resolveNguoncHlsChoices(url, referer) {
   } catch (error) {
     console.log("NguonC HLS quality detection failed:", error.message);
   }
-  return [{ url, label: "Full" }];
+  return [{ url, label: "" }];
 }
 
 async function resolveNguonCStreams(title, year, type, episodeIndex = 0, originalTitle = "") {
@@ -748,7 +748,7 @@ async function resolveNguonCStreams(title, year, type, episodeIndex = 0, origina
           for (const quality of qualities) {
             streams.push({
               name: movie.name || candidate.name || title,
-              title: `NguonC • ${server.server_name || "Server"} • ${ep.name || "Full"} • ${quality.label}`,
+              title: `NguonC • ${server.server_name || "Server"} • ${ep.name || "Full"}${quality.label ? ` • ${quality.label}` : ""}`,
               url: quality.url,
               behaviorHints: {
                 proxyHeaders: {
