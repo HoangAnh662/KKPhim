@@ -441,12 +441,44 @@ function nguoncItems(payload) {
   return [];
 }
 
-function nguoncNameMatch(item, wanted) {
+function nguoncTitleScore(item, wantedNames) {
   const names = [item?.name, item?.original_name, item?.title].filter(Boolean);
-  return names.some(name => {
-    const n = normalizeText(name);
-    return n === wanted || (n.length > 5 && wanted.length > 5 && (n.includes(wanted) || wanted.includes(n)));
-  });
+  let best = 0;
+
+  for (const name of names) {
+    const candidate = normalizeText(name);
+    if (!candidate) continue;
+
+    for (const wantedName of wantedNames) {
+      const wanted = normalizeText(wantedName);
+      if (!wanted) continue;
+      if (candidate === wanted) {
+        best = Math.max(best, 1);
+        continue;
+      }
+      if (candidate.includes(wanted)) {
+        best = Math.max(best, 0.96);
+        continue;
+      }
+
+      const wantedTokens = [...new Set(wanted.split(/\\s+/).filter(token => token.length > 1))];
+      const candidateTokens = new Set(candidate.split(/\\s+/).filter(token => token.length > 1));
+      if (wantedTokens.length < 2) continue;
+
+      const matched = wantedTokens.filter(token => candidateTokens.has(token)).length;
+      const coverage = matched / wantedTokens.length;
+      const precision = matched / Math.max(candidateTokens.size, wantedTokens.length);
+      const score = coverage * 0.82 + precision * 0.18;
+      if (coverage >= 0.75) best = Math.max(best, score);
+    }
+  }
+  return best;
+}
+
+function nguoncYearDistance(candidateYear, requestedYear) {
+  const candidate = Number(candidateYear || 0);
+  const requested = Number(requestedYear || 0);
+  return candidate && requested ? Math.abs(candidate - requested) : 99;
 }
 
 async function nguoncGet(path, timeout = 6000) {
@@ -680,9 +712,8 @@ async function resolveNguoncHlsChoices(url, referer) {
 
 async function resolveNguonCStreams(title, year, type, episodeIndex = 0, originalTitle = "") {
   if (!title && !originalTitle) return [];
-  const queries = [...new Set([title, originalTitle].filter(Boolean))];
-  const candidates = [];
-  const seen = new Set();
+  const queries = [...new Set([title, originalTitle].filter(Boolean).map(value => String(value).trim()).filter(Boolean))];
+  const candidatesBySlug = new Map();
 
   for (const query of queries) {
     try {
@@ -690,11 +721,18 @@ async function resolveNguonCStreams(title, year, type, episodeIndex = 0, origina
       const items = nguoncItems(payload);
       console.log(`NguonC search "${query}" -> ${items.length} result(s)`);
       for (const item of items) {
-        if (!item?.slug || !nguoncNameMatch(item, normalizeText(query))) continue;
-        if (!yearMatches(item.year, year)) continue;
-        if (!seen.has(item.slug)) {
-          seen.add(item.slug);
-          candidates.push(item);
+        if (!item?.slug) continue;
+        const titleScore = nguoncTitleScore(item, queries);
+        // Require a strong title overlap, but do not discard a real match only
+        // because the source year is missing or differs from Cinemeta/KKPhim.
+        if (titleScore < 0.72) continue;
+
+        const yearDistance = nguoncYearDistance(item.year, year);
+        const yearBonus = yearDistance === 0 ? 0.08 : yearDistance === 1 ? 0.04 : yearDistance === 99 ? 0 : -Math.min(yearDistance * 0.015, 0.15);
+        const score = titleScore + yearBonus;
+        const previous = candidatesBySlug.get(item.slug);
+        if (!previous || score > previous.score) {
+          candidatesBySlug.set(item.slug, { ...item, _nguoncScore: score, _nguoncYearDistance: yearDistance });
         }
       }
     } catch (error) {
@@ -702,12 +740,17 @@ async function resolveNguonCStreams(title, year, type, episodeIndex = 0, origina
     }
   }
 
+  const candidates = [...candidatesBySlug.values()]
+    .sort((a, b) => b._nguoncScore - a._nguoncScore)
+    .slice(0, 6);
+
   if (!candidates.length) {
     console.log(`NguonC no title match: "${title}" / "${originalTitle}", year=${year || "unknown"}`);
     return [];
   }
+  console.log(`NguonC ranked candidates: ${candidates.map(item => `${item.slug}(${item._nguoncScore.toFixed(2)},yearDiff=${item._nguoncYearDistance})`).join(", ")}`);
 
-  for (const candidate of candidates.slice(0, 3)) {
+  for (const candidate of candidates) {
     try {
       const detail = await nguoncGet(`/film/${encodeURIComponent(candidate.slug)}`, 7000);
       const movie = detail?.movie || detail?.data?.movie || detail?.data || detail;
