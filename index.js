@@ -905,6 +905,16 @@ builder.defineStreamHandler(async ({ type, id }) => {
 });
 
 
+
+
+// =========================
+// START SERVER
+// =========================
+
+const port = process.env.PORT || 7000;
+
+const app = express();
+
 // Debug endpoint: recent stream timings and per-mode summary.
 app.get("/__debug/stream-metrics", (req, res) => {
   const groups = {};
@@ -934,14 +944,6 @@ app.get("/__debug/stream-metrics", (req, res) => {
     recent: streamTimingSamples.slice(-30).reverse()
   });
 });
-
-// =========================
-// START SERVER
-// =========================
-
-const port = process.env.PORT || 7000;
-
-const app = express();
 
 // =====================
 // TRANG CẤU HÌNH KKPHIM
