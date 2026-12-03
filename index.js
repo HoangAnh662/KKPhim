@@ -813,7 +813,7 @@ async function extractNguonCEmbed(embed, slug, moviePageUrl = "") {
           const probe = await nguoncHttp2(playlist, { headers: { "referer": embed }, timeout: 10000 });
           if (probe.text.trimStart().startsWith("#EXTM3U")) {
             console.log(`NguonC bootstrap ${playlistFormat} resolved playlist for ${slug}`);
-            return { url: playlist, referer: embed };
+            return { url: playlist, referer: embed, playlistText: probe.text };
           }
           console.log(`NguonC bootstrap ${playlistFormat} playlist was not plain HLS`);
         }
@@ -893,13 +893,19 @@ function parseNguoncHlsVariants(playlistText, playlistUrl) {
   return [...unique.values()].sort((a, b) => b.height - a.height);
 }
 
-async function resolveNguoncHlsChoices(url, referer) {
+async function resolveNguoncHlsChoices(url, referer, playlistText = "") {
   try {
-    const response = await nguoncHttp2(url, {
-      headers: { "referer": referer },
-      timeout: 8000
-    });
-    const variants = parseNguoncHlsVariants(response.text, url);
+    // Reuse the playlist already fetched and validated during embed resolution.
+    // This avoids a duplicate HTTP round-trip for bootstrap-generated HLS URLs.
+    let text = playlistText;
+    if (!text) {
+      const response = await nguoncHttp2(url, {
+        headers: { "referer": referer },
+        timeout: 8000
+      });
+      text = response.text;
+    }
+    const variants = parseNguoncHlsVariants(text, url);
     if (variants.length) return variants;
   } catch (error) {
     console.log("NguonC HLS quality detection failed:", error.message);
@@ -948,6 +954,7 @@ async function buildNguonCStreams(candidate, movie, title, type, episodeIndex = 
       if (!ep) return [];
 
       let url = ep.m3u8 || ep.link_m3u8 || ep.hls || "";
+      let validatedPlaylistText = "";
       const directCandidate = ep.url || ep.link || ep.file || "";
       if (!url && /^https?:\/\//i.test(directCandidate) && /\.(m3u8|mp4)(?:[?#]|$)/i.test(directCandidate)) url = directCandidate;
 
@@ -958,13 +965,14 @@ async function buildNguonCStreams(candidate, movie, title, type, episodeIndex = 
         if (extracted?.url) {
           url = extracted.url;
           referer = extracted.referer || referer;
+          validatedPlaylistText = extracted.playlistText || "";
         }
       }
 
       const displayName = movie?.name || candidate?.name || title || candidate.slug;
       if (url && /^https?:\/\//i.test(url)) {
         const qualities = /\.m3u8(?:[?#]|$)/i.test(url)
-          ? await resolveNguoncHlsChoices(url, referer)
+          ? await resolveNguoncHlsChoices(url, referer, validatedPlaylistText)
           : [{ url, label: "Full" }];
         return qualities.map(quality => ({
           name: displayName,
