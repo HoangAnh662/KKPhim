@@ -475,6 +475,17 @@ function nguoncTitleScore(item, wantedNames) {
   return best;
 }
 
+function nguoncSearchQueries(names = []) {
+  const queries = [...names].filter(Boolean).map(value => String(value).trim()).filter(Boolean);
+  const normalized = queries.map(normalizeText).join(" ");
+  // NguonC uses this Vietnamese title for A Chinese Odyssey / Đại Thoại Tây Du.
+  if (/dai thoai tay du|chinese odyssey|nguyet quang bao hap/.test(normalized)) {
+    queries.push("Tây Du Ký 2 Đại Thoại Tây Du");
+    queries.push("Tây Du Ký Đại Thoại Tây Du");
+  }
+  return [...new Set(queries)];
+}
+
 function nguoncYearDistance(candidateYear, requestedYear) {
   const candidate = Number(candidateYear || 0);
   const requested = Number(requestedYear || 0);
@@ -773,7 +784,7 @@ async function buildNguonCStreams(candidate, movie, title, type, episodeIndex = 
 }
 async function resolveNguonCStreams(title, year, type, episodeIndex = 0, originalTitle = "") {
   if (!title && !originalTitle) return [];
-  const queries = [...new Set([title, originalTitle].filter(Boolean).map(value => String(value).trim()).filter(Boolean))];
+  const queries = nguoncSearchQueries([title, originalTitle]);
   const candidatesBySlug = new Map();
 
   for (const query of queries) {
@@ -902,14 +913,18 @@ if (id?.startsWith("genre-")) {
       const filteredKkphim = await filterSearchResult({ type, extra }, { metas });
       let nguoncMetas = [];
       try {
-        const nguoncPayload = await nguoncGet(`/films/search?keyword=${encodeURIComponent(search)}&page=1`, 6000);
-        const nguoncResults = nguoncItems(nguoncPayload);
+        const nguoncQueries = nguoncSearchQueries([search]);
         const uniqueNguonc = new Map();
-        for (const item of nguoncResults) {
-          if (!item?.slug || !nguoncTitleScore(item, [search])) continue;
-          const itemType = /series|tv|phim bo/i.test(String(item.type || item.category || "")) ? "series" : "movie";
-          if (type && itemType !== type) continue;
-          if (!uniqueNguonc.has(item.slug)) uniqueNguonc.set(item.slug, item);
+        for (const nguoncQuery of nguoncQueries) {
+          const nguoncPayload = await nguoncGet(`/films/search?keyword=${encodeURIComponent(nguoncQuery)}&page=1`, 6000);
+          const nguoncResults = nguoncItems(nguoncPayload);
+          console.log(`NguonC catalog search "${nguoncQuery}" -> ${nguoncResults.length} result(s)`);
+          for (const item of nguoncResults) {
+            if (!item?.slug || !nguoncTitleScore(item, nguoncQueries)) continue;
+            const itemType = /series|tv|phim bo/i.test(String(item.type || item.category || "")) ? "series" : "movie";
+            if (type && itemType !== type) continue;
+            if (!uniqueNguonc.has(item.slug)) uniqueNguonc.set(item.slug, item);
+          }
         }
         nguoncMetas = [...uniqueNguonc.values()].slice(0, 10).map(item => ({
           id: `nguonc:${item.slug}`,
