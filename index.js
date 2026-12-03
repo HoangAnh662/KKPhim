@@ -542,7 +542,7 @@ async function extractNguonCEmbed(embed, slug, moviePageUrl = "") {
   if (!embed || !/^https?:\/\//i.test(embed)) return null;
   try {
     const origin = new URL(embed).origin;
-    const movieUrl = /^https?:\\/\\//i.test(moviePageUrl) ? moviePageUrl : `https://phim.nguonc.com/phim/${encodeURIComponent(slug)}`;
+    const movieUrl = (typeof moviePageUrl === "string" && moviePageUrl.startsWith("http")) ? moviePageUrl : `https://phim.nguonc.com/phim/${encodeURIComponent(slug)}`;
     const movieOrigin = new URL(movieUrl).origin;
     const shell = await nguoncHttp2(embed, {
       headers: { "referer": movieUrl },
