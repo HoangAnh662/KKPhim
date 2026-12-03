@@ -622,6 +622,32 @@ async function extractNguonCEmbed(embed, slug, moviePageUrl = "") {
   return null;
 }
 
+async function resolveNguonCMoviePageUrl(slug) {
+  const fallback = `https://phim.nguonc.com/phim/${encodeURIComponent(slug)}`;
+  try {
+    const response = await axios.get(fallback, {
+      timeout: 9000,
+      maxRedirects: 5,
+      headers: {
+        "User-Agent": NGUONC_UA,
+        "Accept": "text/html,application/xhtml+xml,*/*",
+        "Referer": "https://phim.nguonc.com/"
+      }
+    });
+    const html = String(response.data || "");
+    const finalUrl = response.request?.res?.responseUrl || response.config?.url || fallback;
+    const canonicalMatch = html.match(/<link[^>]+rel=["']canonical["'][^>]+href=["']([^"']+)["']/i)
+      || html.match(/<link[^>]+href=["']([^"']+)["'][^>]+rel=["']canonical["']/i);
+    const ogMatch = html.match(/<meta[^>]+property=["']og:url["'][^>]+content=["']([^"']+)["']/i)
+      || html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:url["']/i);
+    const selected = canonicalMatch?.[1] || ogMatch?.[1] || finalUrl;
+    return new URL(selected, finalUrl).toString();
+  } catch (error) {
+    console.log(`NguonC movie page lookup failed for ${slug}: ${error.message}`);
+    return fallback;
+  }
+}
+
 async function resolveNguonCStreams(title, year, type, episodeIndex = 0, originalTitle = "") {
   if (!title && !originalTitle) return [];
   const queries = [...new Set([title, originalTitle].filter(Boolean))];
@@ -656,7 +682,7 @@ async function resolveNguonCStreams(title, year, type, episodeIndex = 0, origina
       const detail = await nguoncGet(`/film/${encodeURIComponent(candidate.slug)}`, 7000);
       const movie = detail?.movie || detail?.data?.movie || detail?.data || detail;
       const servers = Array.isArray(movie?.episodes) ? movie.episodes : [];
-      const moviePageUrl = [movie?.url, movie?.link, movie?.movie_url, candidate?.url, candidate?.link].find(v => typeof v === "string" && v.startsWith("http")) || `https://phim.nguonc.com/phim/${encodeURIComponent(candidate.slug)}`;
+      const apiMoviePageUrl = [movie?.url, movie?.link, movie?.movie_url, candidate?.url, candidate?.link].find(v => typeof v === "string" && v.startsWith("http"));\n      const moviePageUrl = apiMoviePageUrl || await resolveNguonCMoviePageUrl(candidate.slug);
       console.log(`NguonC movie page host: ${new URL(moviePageUrl).host}; candidate fields: ${Object.keys(candidate || {}).join(",")}; movie fields: ${Object.keys(movie || {}).join(",")}`);
       console.log(`NguonC detail "${candidate.slug}" -> ${servers.length} server(s)`);
       const streams = [];
