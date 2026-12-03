@@ -505,7 +505,7 @@ async function nguoncHttp2(url, { method = "GET", headers = {}, body = "", timeo
       } else if (status >= 200 && status < 300) {
         finish(null, { status, text, headers: responseHeaders });
       } else {
-        finish(new Error(`HTTP/2 ${status}`));
+        finish(new Error(`HTTP/2 ${status}: ${text.slice(0, 500)}`));
       }
     });
     req.on("error", error => finish(error));
