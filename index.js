@@ -419,6 +419,98 @@ async function resolveMatchingSeason(sourceMovie, season) {
   return null;
 }
 
+
+
+// =========================
+// NGUONC FALLBACK (SERVER 2 TEST)
+// =========================
+const NGUONC_API = "https://phim.nguonc.com/api";
+
+function episodeNumber(value) {
+  const match = String(value || "").match(/(?:tap|episode|ep)?\\s*(\\d+)/i);
+  return match ? Number(match[1]) : null;
+}
+
+async function resolveNguonCStreams(title, year, type, episodeIndex = 0) {
+  if (!title) return [];
+  try {
+    const search = await axios.get(`${NGUONC_API}/films/search`, {
+      params: { keyword: title, page: 1 },
+      timeout: 6000,
+      headers: { "User-Agent": "Mozilla/5.0 KKPhim-Stremio-Addon" }
+    });
+    const items = search.data?.items || search.data?.data?.items || [];
+    const wanted = normalizeText(title);
+    const candidates = items
+      .filter(item => item.slug)
+      .filter(item => {
+        const names = [item.name, item.original_name].filter(Boolean);
+        const nameOk = names.some(name => {
+          const normalized = normalizeText(name);
+          return normalized === wanted || normalized.includes(wanted) || wanted.includes(normalized);
+        });
+        return nameOk && yearMatches(item.year, year);
+      })
+      .slice(0, 3);
+
+    for (const candidate of candidates) {
+      const detail = await axios.get(
+        `${NGUONC_API}/film/${encodeURIComponent(candidate.slug)}`,
+        { timeout: 6000, headers: { "User-Agent": "Mozilla/5.0 KKPhim-Stremio-Addon" } }
+      );
+      const movie = detail.data?.movie || detail.data;
+      const servers = Array.isArray(movie?.episodes) ? movie.episodes : [];
+      const streams = [];
+      for (const server of servers) {
+        const episodes = server.items || server.server_data || [];
+        let ep = episodes[episodeIndex];
+        if (!ep && type === "movie") ep = episodes[0];
+        if (!ep) continue;
+
+        // Chỉ nhận link HLS trực tiếp đã có sẵn; không trả embed chưa giải mã
+        // để tránh Stremio mở trang web thay vì phát video.
+        let url = ep.m3u8 || ep.link_m3u8 || "";
+        if (!url && /^https?:\\/\\//i.test(ep.embed || "")) {
+          try {
+            const origin = new URL(ep.embed).origin;
+            const html = await axios.get(ep.embed, {
+              timeout: 4500,
+              headers: {
+                "User-Agent": "Mozilla/5.0 KKPhim-Stremio-Addon",
+                Referer: "https://phim.nguonc.com/",
+                Origin: "https://phim.nguonc.com"
+              }
+            });
+            const direct = String(html.data || "").match(/https?:\\/\\/[^"'\\s]+?\\.m3u8(?:\\?[^"'\\s]*)?/i);
+            if (direct) url = direct[0];
+            const obf = String(html.data || "").match(/data-obf=["']([^"']+)["']/i);
+            if (!url && obf) {
+              try {
+                const decoded = JSON.parse(Buffer.from(obf[1], "base64").toString("utf8"));
+                if (decoded.sUb) url = `${origin}/${decoded.sUb}`;
+              } catch (_) {}
+            }
+          } catch (_) {}
+        }
+        if (!url || !/^https?:\\/\\//i.test(url)) continue;
+
+        streams.push({
+          name: movie.name || candidate.name || title,
+          title: `NguonC • ${server.server_name || "Server"} • ${ep.name || "Full"}`,
+          url
+        });
+      }
+      if (streams.length) {
+        console.log(`NguonC matched: ${title} -> ${candidate.slug}, streams: ${streams.length}`);
+        return streams;
+      }
+    }
+  } catch (error) {
+    console.log(`NguonC lookup failed for "${title}": ${error.message}`);
+  }
+  return [];
+}
+
 const builder = new addonBuilder(manifest);
 
 
@@ -810,6 +902,16 @@ if (/4K|2160/i.test(qualityRaw)) {
   url: episode.link_m3u8
 });
   }
+}
+    
+// NguonC là nguồn bổ sung riêng để kiểm thử trên nhánh server 2.
+try {
+  const nguoncStreams = await resolveNguonCStreams(movieName, movieYear, type, episodeIndex);
+  for (const stream of nguoncStreams) {
+    streams.push(stream);
+  }
+} catch (nguoncError) {
+  console.log("NguonC stream fallback error:", nguoncError.message);
 }
 return { streams };
 
