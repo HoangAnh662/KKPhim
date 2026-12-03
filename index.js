@@ -615,6 +615,18 @@ function nguoncYearDistance(candidateYear, requestedYear) {
   return candidate && requested ? Math.abs(candidate - requested) : 99;
 }
 
+function nguoncDirectSlugCandidates(names = []) {
+  return [...new Set(names
+    .filter(Boolean)
+    .map(name => normalizeText(String(name))
+      .replace(/\\b(?:phan|season|mua)\\s*\\d+\\b/g, " ")
+      .replace(/\\s+/g, " ")
+      .trim()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, ""))
+    .filter(slug => slug.length >= 5))];
+}
+
 function nguoncSeason(item) {
   const explicit = Number(item?.season_number ?? item?.seasonNumber ?? item?.season);
   if (Number.isInteger(explicit) && explicit > 0) return explicit;
@@ -990,6 +1002,45 @@ async function resolveNguonCStreams(title, year, type, episodeIndex = 0, origina
     .sort((a, b) => b._nguoncScore - a._nguoncScore)
     .slice(0, 6);
 
+  if (!candidates.length) {
+    // Search endpoints can omit a title that is directly accessible by its
+    // NguonC slug. Try normalized title slugs after removing season suffixes.
+    const directSlugs = nguoncDirectSlugCandidates([title, originalTitle, ...aliasNames]);
+    for (const slug of directSlugs) {
+      try {
+        const movie = await getNguonCDetail(slug);
+        if (!movie) continue;
+        const detailNameScore = nguoncTitleScore(movie, [title, originalTitle, ...aliasNames]);
+        const idMatch = wantedIds.size > 0 && nguoncHasMatchingId(movie, wantedIds);
+        const yearDistance = nguoncYearDistance(movie.year, year);
+        if (!idMatch && detailNameScore < 0.72) continue;
+        if (yearDistance !== 99 && yearDistance > 1) continue;
+        const detailSeason = nguoncSeason({
+          name: movie.name || movie.title,
+          original_name: movie.original_name,
+          slug,
+          season: movie.season,
+          season_number: movie.season_number
+        });
+        if (type === "series" && Number.isInteger(requestedSeason) && requestedSeason > 0 &&
+            detailSeason !== null && detailSeason !== requestedSeason) continue;
+        candidates.push({
+          slug,
+          name: movie.name || movie.title || slug,
+          year: movie.year,
+          _nguoncScore: (idMatch ? 2 : 0) + detailNameScore,
+          _nguoncYearDistance: yearDistance,
+          _nguoncIdMatch: idMatch,
+          _directSlug: true
+        });
+        candidatesBySlug.set(slug, candidates[candidates.length - 1]);
+        console.log(`NguonC direct slug fallback matched: ${slug}`);
+        break;
+      } catch (error) {
+        console.log(`NguonC direct slug lookup failed "${slug}": ${error.message}`);
+      }
+    }
+  }
   if (!candidates.length) {
     console.log(`NguonC no title match: "${title}" / "${originalTitle}", year=${year || "unknown"}`);
     return [];
