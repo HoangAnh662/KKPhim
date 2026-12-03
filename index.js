@@ -953,10 +953,159 @@ async function buildNguonCStreams(candidate, movie, title, type, episodeIndex = 
   }
   return streams;
 }
+// NguonC catalog index: built in the background from the paginated update feed.
+// It is an additive lookup layer; existing KKPhim search and stream resolution stay intact.
+const nguoncCatalogIndex = new Map();
+const nguoncIndexState = {
+  status: "idle",
+  startedAt: null,
+  completedAt: null,
+  lastError: null,
+  indexedPages: 0,
+  totalPages: null,
+  indexedMovies: 0,
+  lastRefreshAt: null,
+  syncPromise: null
+};
+const NGUONC_INDEX_MAX_PAGES = Math.max(1, Number(process.env.NGUONC_INDEX_MAX_PAGES || 1000));
+const NGUONC_INDEX_CONCURRENCY = Math.max(1, Math.min(3, Number(process.env.NGUONC_INDEX_CONCURRENCY || 2)));
+
+function nguoncPagination(payload) {
+  const p = payload?.paginate || payload?.pagination || payload?.data?.paginate || {};
+  return {
+    currentPage: Number(p.current_page || p.currentPage || 1),
+    totalPages: Number(p.total_page || p.totalPages || p.total_pages || 1),
+    totalItems: Number(p.total_items || p.totalItems || 0)
+  };
+}
+
+function ingestNguoncIndexItems(items) {
+  let changed = 0;
+  for (const item of Array.isArray(items) ? items : []) {
+    if (!item?.slug) continue;
+    const previous = nguoncCatalogIndex.get(String(item.slug));
+    const merged = { ...(previous || {}), ...item, slug: String(item.slug) };
+    nguoncCatalogIndex.set(merged.slug, merged);
+    changed++;
+  }
+  nguoncIndexState.indexedMovies = nguoncCatalogIndex.size;
+  return changed;
+}
+
+async function fetchNguoncIndexPage(page) {
+  const payload = await nguoncGet(`/films/phim-moi-cap-nhat?page=${page}`, 9000);
+  const items = nguoncItems(payload);
+  ingestNguoncIndexItems(items);
+  const pagination = nguoncPagination(payload);
+  nguoncIndexState.indexedPages = Math.max(nguoncIndexState.indexedPages, Number(page) || 0);
+  if (pagination.totalPages > 0) nguoncIndexState.totalPages = pagination.totalPages;
+  nguoncIndexState.lastRefreshAt = new Date().toISOString();
+  return { items, pagination };
+}
+
+function nguoncIndexScore(item, wantedNames) {
+  const score = nguoncTitleScore(item, wantedNames);
+  return score;
+}
+
+function findNguoncIndexedCandidates(wantedNames, year, type, requestedSeason, wantedIds) {
+  const results = [];
+  for (const item of nguoncCatalogIndex.values()) {
+    if (!item?.slug) continue;
+    if (type === "series" && Number.isInteger(requestedSeason) && requestedSeason > 0) {
+      const season = nguoncSeason(item);
+      if (season !== null && season !== requestedSeason) continue;
+    }
+    const idMatch = wantedIds.size > 0 && nguoncHasMatchingId(item, wantedIds);
+    const titleScore = nguoncIndexScore(item, wantedNames);
+    if (!idMatch && titleScore < 0.72) continue;
+    const yearDistance = nguoncYearDistance(item.year, year);
+    if (yearDistance !== 99 && yearDistance > 1) continue;
+    const yearBonus = yearDistance === 0 ? 0.08 : yearDistance === 1 ? 0.04 : 0;
+    results.push({
+      ...item,
+      _nguoncScore: (idMatch ? 2 : 0) + titleScore + yearBonus,
+      _nguoncYearDistance: yearDistance,
+      _nguoncIdMatch: idMatch,
+      _fromNguoncIndex: true
+    });
+  }
+  return results.sort((a, b) => b._nguoncScore - a._nguoncScore).slice(0, 8);
+}
+
+async function syncNguonCCatalogIndex({ full = false } = {}) {
+  if (nguoncIndexState.syncPromise) return nguoncIndexState.syncPromise;
+  nguoncIndexState.syncPromise = (async () => {
+    nguoncIndexState.status = "syncing";
+    nguoncIndexState.startedAt = new Date().toISOString();
+    nguoncIndexState.lastError = null;
+    try {
+      const first = await fetchNguoncIndexPage(1);
+      const totalPages = Math.max(1, first.pagination.totalPages || 1);
+      const targetPages = full
+        ? Math.min(totalPages, NGUONC_INDEX_MAX_PAGES)
+        : Math.min(totalPages, 5);
+      const pages = [];
+      for (let page = 2; page <= targetPages; page++) pages.push(page);
+      for (let offset = 0; offset < pages.length; offset += NGUONC_INDEX_CONCURRENCY) {
+        const batch = pages.slice(offset, offset + NGUONC_INDEX_CONCURRENCY);
+        const outcomes = await Promise.allSettled(batch.map(fetchNguoncIndexPage));
+        for (let i = 0; i < outcomes.length; i++) {
+          if (outcomes[i].status === "rejected") {
+            console.log(`NguonC index page ${batch[i]} failed: ${outcomes[i].reason?.message || outcomes[i].reason}`);
+          }
+        }
+        if (offset + NGUONC_INDEX_CONCURRENCY < pages.length) {
+          await new Promise(resolve => setTimeout(resolve, 250));
+        }
+      }
+      nguoncIndexState.status = targetPages < totalPages ? "partial" : "ready";
+      nguoncIndexState.completedAt = new Date().toISOString();
+      console.log(`NguonC index ${nguoncIndexState.status}: ${nguoncIndexState.indexedMovies} movie(s), ${nguoncIndexState.indexedPages}/${totalPages} page(s)`);
+    } catch (error) {
+      nguoncIndexState.status = nguoncCatalogIndex.size ? "partial" : "error";
+      nguoncIndexState.lastError = error.message;
+      console.log("NguonC index sync failed:", error.message);
+    } finally {
+      nguoncIndexState.syncPromise = null;
+    }
+  })();
+  return nguoncIndexState.syncPromise;
+}
+
+async function refreshNguonCIndexHead() {
+  try {
+    for (let page = 1; page <= 5; page++) {
+      await fetchNguoncIndexPage(page);
+    }
+    if (nguoncIndexState.status !== "syncing") nguoncIndexState.status = "ready";
+    console.log(`NguonC index refreshed: ${nguoncIndexState.indexedMovies} movie(s)`);
+  } catch (error) {
+    nguoncIndexState.lastError = error.message;
+    console.log("NguonC index refresh failed:", error.message);
+  }
+}
+
 async function resolveNguonCStreams(title, year, type, episodeIndex = 0, originalTitle = "", requestedSeason = null, aliasNames = [], wantedIds = new Set()) {
   if (!title && !originalTitle && !aliasNames.length) return [];
   const queries = nguoncSearchQueries([title, originalTitle, ...aliasNames], year);
   const candidatesBySlug = new Map();
+
+  // Consult the locally built catalog index first; live search remains as a
+  // fallback so newly added titles can still resolve before the next refresh.
+  const indexedCandidates = findNguoncIndexedCandidates(
+    [title, originalTitle, ...aliasNames],
+    year,
+    type,
+    requestedSeason,
+    wantedIds
+  );
+  for (const item of indexedCandidates) {
+    candidatesBySlug.set(item.slug, item);
+  }
+  if (indexedCandidates.length) {
+    console.log(`NguonC index matched ${indexedCandidates.length} candidate(s) for "${title}"`);
+  }
 
   const searchResults = await Promise.allSettled(
     queries.map(async query => ({
@@ -1004,7 +1153,7 @@ async function resolveNguonCStreams(title, year, type, episodeIndex = 0, origina
 
   const candidates = [...candidatesBySlug.values()]
     .sort((a, b) => b._nguoncScore - a._nguoncScore)
-    .slice(0, 6);
+    .slice(0, 8);
 
   if (!candidates.length) {
     // Search endpoints can omit a title that is directly accessible by its
@@ -2229,6 +2378,15 @@ app.get("/config/:genres/manifest.json", (req, res) => {
 
   res.json(customManifest);
 });
+app.get("/nguonc-index-status", (req, res) => {
+  res.json({
+    ...nguoncIndexState,
+    syncPromise: undefined,
+    indexedMovies: nguoncCatalogIndex.size,
+    configuredMaxPages: NGUONC_INDEX_MAX_PAGES
+  });
+});
+
 // Các route catalog / meta / stream hiện tại
 // Route cho addon đã cấu hình
 app.use("/config/:genres", (req, res, next) => {
@@ -2240,5 +2398,9 @@ app.get("/", (req, res) => {
 app.use("/", getRouter(builder.getInterface()));
 
 app.listen(port, () => {
-console.log(`KKPhim addon running on port ${port}`);
+  console.log(`KKPhim addon running on port ${port}`);
+  // Start catalog indexing after the HTTP server is accepting requests.
+  setTimeout(() => syncNguonCCatalogIndex({ full: true }), 1500);
+  const refreshTimer = setInterval(refreshNguonCIndexHead, 10 * 60_000);
+  if (typeof refreshTimer.unref === "function") refreshTimer.unref();
 });
