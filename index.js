@@ -486,6 +486,20 @@ function nguoncSearchQueries(names = []) {
   return [...new Set(queries)];
 }
 
+function nguoncExternalIds(item) {
+  const tmdb = item?.tmdb || {};
+  const ids = [
+    tmdb?.id, item?.tmdb_id, item?.tmdbId,
+    item?.imdb, item?.imdb_id, item?.imdbId
+  ].filter(value => value !== undefined && value !== null && String(value).trim());
+  return new Set(ids.map(value => String(value).trim().toLowerCase()));
+}
+
+function nguoncHasMatchingId(item, wantedIds) {
+  const candidateIds = nguoncExternalIds(item);
+  return [...candidateIds].some(id => wantedIds.has(id));
+}
+
 function nguoncYearDistance(candidateYear, requestedYear) {
   const candidate = Number(candidateYear || 0);
   const requested = Number(requestedYear || 0);
@@ -913,17 +927,32 @@ if (id?.startsWith("genre-")) {
       const filteredKkphim = await filterSearchResult({ type, extra }, { metas });
       let nguoncMetas = [];
       try {
-        const nguoncQueries = nguoncSearchQueries([search]);
+        const relatedKkphim = items.filter(movie =>
+          [movie.name, movie.origin_name].some(value =>
+            value && (normalizeText(value).includes(normalizeText(search)) || normalizeText(search).includes(normalizeText(value)))
+          )
+        );
+        const nguoncQueries = nguoncSearchQueries([
+          search,
+          ...relatedKkphim.flatMap(movie => [movie.name, movie.origin_name])
+        ]);
+        const wantedExternalIds = new Set(relatedKkphim.flatMap(movie => [...nguoncExternalIds(movie)]));
         const uniqueNguonc = new Map();
-        for (const nguoncQuery of nguoncQueries) {
+        for (const nguoncQuery of nguoncQueries.slice(0, 6)) {
           const nguoncPayload = await nguoncGet(`/films/search?keyword=${encodeURIComponent(nguoncQuery)}&page=1`, 6000);
           const nguoncResults = nguoncItems(nguoncPayload);
           console.log(`NguonC catalog search "${nguoncQuery}" -> ${nguoncResults.length} result(s)`);
           for (const item of nguoncResults) {
-            if (!item?.slug || !nguoncTitleScore(item, nguoncQueries)) continue;
+            if (!item?.slug) continue;
+            const idMatch = wantedExternalIds.size > 0 && nguoncHasMatchingId(item, wantedExternalIds);
+            const titleScore = nguoncTitleScore(item, nguoncQueries);
+            if (!idMatch && titleScore < 0.55) continue;
             const itemType = /series|tv|phim bo/i.test(String(item.type || item.category || "")) ? "series" : "movie";
             if (type && itemType !== type) continue;
-            if (!uniqueNguonc.has(item.slug)) uniqueNguonc.set(item.slug, item);
+            const previous = uniqueNguonc.get(item.slug);
+            if (!previous || (idMatch && !previous._idMatch) || titleScore > (previous._titleScore || 0)) {
+              uniqueNguonc.set(item.slug, { ...item, _idMatch: idMatch, _titleScore: titleScore });
+            }
           }
         }
         nguoncMetas = [...uniqueNguonc.values()].slice(0, 10).map(item => ({
