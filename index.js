@@ -890,22 +890,29 @@ async function resolveNguonCStreams(title, year, type, episodeIndex = 0, origina
   }
   console.log(`NguonC ranked candidates: ${candidates.map(item => `${item.slug}(${item._nguoncScore.toFixed(2)},yearDiff=${item._nguoncYearDistance})`).join(", ")}`);
 
-  const detailResults = await Promise.allSettled(candidates.map(async candidate => {
-    const movie = await getNguonCDetail(candidate.slug);
-    console.log(`NguonC detail "${candidate.slug}" -> ${Array.isArray(movie?.episodes) ? movie.episodes.length : 0} server(s)`);
-    return buildNguonCStreams(candidate, movie, title, type, episodeIndex);
-  }));
+  // Fetch ranked details concurrently, but resolve playback only for the
+  // best candidate first to avoid unnecessary HLS requests and NguonC 429s.
+  const detailResults = await Promise.allSettled(candidates.map(candidate =>
+    getNguonCDetail(candidate.slug)
+  ));
   for (let i = 0; i < detailResults.length; i++) {
     const result = detailResults[i];
     if (result.status === "rejected") {
       console.log(`NguonC detail failed for ${candidates[i].slug}: ${result.reason?.message || result.reason}`);
       continue;
     }
-    if (result.value.length) {
-      console.log(`NguonC matched "${title}" -> ${candidates[i].slug}, returned ${result.value.length} stream(s)`);
-      return result.value;
+    const movie = result.value;
+    console.log(`NguonC detail "${candidates[i].slug}" -> ${Array.isArray(movie?.episodes) ? movie.episodes.length : 0} server(s)`);
+    try {
+      const streams = await buildNguonCStreams(candidates[i], movie, title, type, episodeIndex);
+      if (streams.length) {
+        console.log(`NguonC matched "${title}" -> ${candidates[i].slug}, returned ${streams.length} stream(s)`);
+        return streams;
+      }
+      console.log(`NguonC candidate has no playable/embed stream: ${candidates[i].slug}`);
+    } catch (error) {
+      console.log(`NguonC stream resolve failed for ${candidates[i].slug}: ${error.message}`);
     }
-    console.log(`NguonC candidate has no playable/embed stream: ${candidates[i].slug}`);
   }
   return [];
 }
