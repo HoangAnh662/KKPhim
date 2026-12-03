@@ -629,7 +629,7 @@ builder.defineMetaHandler(async ({ type, id }) => {
 // STREAM
 // =========================
 
-builder.defineStreamHandler(async ({ type, id }) => {
+async function resolveStreamUncached({ type, id }) {
   try {
     let response;
     let episodeIndex = 0;
@@ -822,6 +822,48 @@ return { streams };
 
     return { streams: [] };
   }
+}
+
+const resolvedStreamCache = new Map();
+const pendingStreamResolutions = new Map();
+
+builder.defineStreamHandler(async ({ type, id }) => {
+  const key = `stream:${type}:${id}`;
+  const now = Date.now();
+  const cached = resolvedStreamCache.get(key);
+
+  if (cached && cached.expiresAt > now) {
+    console.log(`Stream cache hit: ${type} ${id}`);
+    return { streams: cached.streams };
+  }
+  if (cached) resolvedStreamCache.delete(key);
+
+  const pending = pendingStreamResolutions.get(key);
+  if (pending) return pending;
+
+  const request = resolveStreamUncached({ type, id })
+    .then(result => {
+      const streams = Array.isArray(result?.streams) ? result.streams : [];
+      if (streams.length) {
+        resolvedStreamCache.set(key, {
+          streams,
+          expiresAt: Date.now() + 30_000
+        });
+      }
+      return result;
+    })
+    .finally(() => pendingStreamResolutions.delete(key));
+
+  pendingStreamResolutions.set(key, request);
+
+  if (resolvedStreamCache.size > 300) {
+    for (const [cacheKey, entry] of resolvedStreamCache) {
+      if (!entry || entry.expiresAt <= Date.now()) resolvedStreamCache.delete(cacheKey);
+      if (resolvedStreamCache.size <= 240) break;
+    }
+  }
+
+  return request;
 });
 
 
