@@ -899,7 +899,7 @@ if (id?.startsWith("genre-")) {
         description: movie.origin_name || ""
       }));
 
-      const filteredKkphim = filterSearchResult({ type, extra }, { metas });
+      const filteredKkphim = await filterSearchResult({ type, extra }, { metas });
       let nguoncMetas = [];
       try {
         const nguoncPayload = await nguoncGet(`/films/search?keyword=${encodeURIComponent(search)}&page=1`, 6000);
