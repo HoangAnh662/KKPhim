@@ -497,7 +497,16 @@ async function resolveNguonCStreams(title, year, type, episodeIndex = 0) {
         streams.push({
           name: movie.name || candidate.name || title,
           title: `NguonC • ${server.server_name || "Server"} • ${ep.name || "Full"}`,
-          url
+          url,
+          behaviorHints: {
+            proxyHeaders: {
+              request: {
+                "User-Agent": "Mozilla/5.0 KKPhim-Stremio-Addon",
+                Referer: "https://phim.nguonc.com/",
+                Origin: "https://phim.nguonc.com"
+              }
+            }
+          }
         });
       }
       if (streams.length) {
