@@ -1558,8 +1558,8 @@ if (/4K|2160/i.test(qualityRaw)) {
     
 // NguonC là nguồn bổ sung riêng để kiểm thử trên nhánh server 2.
 try {
-  const requestedNguonSeason = type === "series" && (id.startsWith("tt") || id.startsWith("tmdb:"))
-    ? Number(id.split(":")[1])
+  const requestedNguonSeason = type === "series"
+    ? (id.startsWith("tmdb:") ? Number(id.split(":")[2]) : id.startsWith("tt") ? Number(id.split(":")[1]) : null)
     : null;
   const sourceMovie = response.data.movie || {};
   const aliasNames = nguoncTitleAliases(sourceMovie, canonicalMeta);
