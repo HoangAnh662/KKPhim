@@ -2,6 +2,8 @@ const filterSearchResult = require("./search-type-filter");
 const { addonBuilder, getRouter } = require("stremio-addon-sdk");
 const express = require("express");
 const axios = require("axios");
+const http2 = require("http2");
+const crypto = require("crypto");
 const API = "https://phimapi.com";
 const GENRES = {
   "hanh-dong": "Hành động",
@@ -467,33 +469,154 @@ async function nguoncGet(path, timeout = 6000) {
   throw lastError || new Error("NguonC API unavailable");
 }
 
-async function extractNguonCEmbed(embed) {
-  if (!embed || !/^https?:\/\//i.test(embed)) return null;
-  try {
-    const origin = new URL(embed).origin;
-    const response = await axios.get(embed, {
-      timeout: 5000,
-      responseType: "text",
-      headers: {
-        "User-Agent": NGUONC_UA,
-        "Accept": "text/html,application/xhtml+xml,*/*",
-        "Referer": "https://phim.nguonc.com/",
-        "Origin": "https://phim.nguonc.com"
+async function nguoncHttp2(url, { method = "GET", headers = {}, body = "", timeout = 9000, redirects = 2 } = {}) {
+  const target = new URL(url);
+  return new Promise((resolve, reject) => {
+    const client = http2.connect(target.origin);
+    let settled = false;
+    const finish = (err, result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      client.close();
+      if (err) reject(err); else resolve(result);
+    };
+    const timer = setTimeout(() => finish(new Error("HTTP/2 timeout")), timeout);
+    client.on("error", error => finish(error));
+    const req = client.request({
+      ":method": method,
+      ":path": target.pathname + target.search,
+      "user-agent": NGUONC_UA,
+      "accept": "*/*",
+      ...Object.fromEntries(Object.entries(headers).map(([k,v]) => [k.toLowerCase(), v]))
+    });
+    const chunks = [];
+    let status = 0;
+    let responseHeaders = {};
+    req.on("response", h => {
+      status = Number(h[":status"] || 0);
+      responseHeaders = h;
+    });
+    req.on("data", chunk => chunks.push(chunk));
+    req.on("end", async () => {
+      const text = Buffer.concat(chunks).toString("utf8");
+      if ([301,302,303,307,308].includes(status) && responseHeaders.location && redirects > 0) {
+        finish(null, { status, text, headers: responseHeaders, redirect: responseHeaders.location });
+      } else if (status >= 200 && status < 300) {
+        finish(null, { status, text, headers: responseHeaders });
+      } else {
+        finish(new Error(`HTTP/2 ${status}`));
       }
     });
-    const html = String(response.data || "");
-    const direct = html.match(/https?:\/\/[^"'\s\\]+?\.(?:m3u8|mp4)(?:\?[^"'\s\\]*)?/i);
-    if (direct) return { url: direct[0], referer: origin + "/" };
+    req.on("error", error => finish(error));
+    if (body) req.write(body);
+    req.end();
+  }).then(async result => {
+    if (result.redirect && redirects > 0) {
+      const next = new URL(result.redirect, target).toString();
+      return nguoncHttp2(next, { method: statusRedirectMethod(result.status, method), headers, body: result.status === 303 ? "" : body, timeout, redirects: redirects - 1 });
+    }
+    return result;
+  });
+}
 
+function statusRedirectMethod(status, method) {
+  return status === 303 || ((status === 301 || status === 302) && method === "POST") ? "GET" : method;
+}
+
+function decryptNguonCBootstrap(envelope, apiUrl) {
+  if (envelope?.format !== "aesgcm-v1") return envelope;
+  const aad = Buffer.from("stream-bootstrap-v1\\n" + apiUrl, "utf8");
+  const key = crypto.createHash("sha256").update(aad).digest();
+  const iv = Buffer.from(envelope.iv || "", "hex");
+  const packed = Buffer.from(envelope.data || "", "base64");
+  if (iv.length !== 12 || packed.length < 17) throw new Error("Bootstrap envelope malformed");
+  const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+  decipher.setAAD(aad);
+  decipher.setAuthTag(packed.subarray(packed.length - 16));
+  const plain = Buffer.concat([decipher.update(packed.subarray(0, -16)), decipher.final()]);
+  return JSON.parse(plain.toString("utf8"));
+}
+
+async function extractNguonCEmbed(embed, slug) {
+  if (!embed || !/^https?:\\/\\//i.test(embed)) return null;
+  try {
+    const origin = new URL(embed).origin;
+    const movieUrl = `https://phim.nguonc.com/phim/${encodeURIComponent(slug)}`;
+    const shell = await nguoncHttp2(embed, {
+      headers: { "referer": movieUrl },
+      timeout: 10000
+    });
+    const bootstrapMatch = shell.text.match(/<script[^>]+id=["']stream-bootstrap["'][^>]*>([\\s\\S]*?)<\\/script>/i);
+    if (bootstrapMatch) {
+      const bootstrapMeta = JSON.parse(bootstrapMatch[1].trim());
+      const apiUrl = bootstrapMeta.api;
+      if (!apiUrl || new URL(apiUrl).origin !== origin) throw new Error("Invalid bootstrap API URL");
+
+      for (const playlistFormat of ["hls", "aesgcm-v2"]) {
+        const postBody = JSON.stringify({
+          action: "bootstrap",
+          referrer: movieUrl,
+          frame_origins: ["https://phim.nguonc.com"],
+          request_grant: true,
+          playlist_format: playlistFormat,
+          pretty_url: true,
+          path_chunks: true,
+          bootstrap_format: "aesgcm-v1"
+        });
+        const posted = await nguoncHttp2(apiUrl, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "origin": origin,
+            "referer": embed
+          },
+          body: postBody,
+          timeout: 10000
+        });
+        let opened = decryptNguonCBootstrap(JSON.parse(posted.text), apiUrl);
+        let playlist = opened?.preissued?.playlist || "";
+        if (!playlist && opened?.bootstrap && !opened?.turnstileEnabled) {
+          const issue = await nguoncHttp2(apiUrl, {
+            method: "POST",
+            headers: { "content-type": "application/json", "origin": origin, "referer": embed },
+            body: JSON.stringify({
+              action: "issue",
+              bootstrap: opened.bootstrap,
+              turnstile_response: "",
+              frame_origins: ["https://phim.nguonc.com"],
+              playlist_format: playlistFormat,
+              pretty_url: true,
+              path_chunks: true
+            }),
+            timeout: 10000
+          });
+          playlist = JSON.parse(issue.text)?.playlist || "";
+        }
+        if (playlist && /^https?:\\/\\//i.test(playlist)) {
+          const probe = await nguoncHttp2(playlist, { headers: { "referer": embed }, timeout: 10000 });
+          if (probe.text.trimStart().startsWith("#EXTM3U")) {
+            console.log(`NguonC bootstrap ${playlistFormat} resolved playlist for ${slug}`);
+            return { url: playlist, referer: embed };
+          }
+          console.log(`NguonC bootstrap ${playlistFormat} playlist was not plain HLS`);
+        }
+        if (opened?.turnstileEnabled) {
+          console.log("NguonC bootstrap requires Turnstile verification");
+          break;
+        }
+      }
+    }
+
+    // Legacy StreamC data-obf format.
+    const html = shell.text;
     const obf = html.match(/data-obf=["']([^"']+)["']/i);
     if (obf) {
-      try {
-        const decoded = JSON.parse(Buffer.from(obf[1], "base64").toString("utf8"));
-        if (decoded?.sUb) return { url: origin + "/" + String(decoded.sUb).replace(/^\/+/, ""), referer: origin + "/" };
-      } catch (_) {}
+      const decoded = JSON.parse(Buffer.from(obf[1], "base64").toString("utf8"));
+      if (decoded?.sUb) return { url: `${origin}/${String(decoded.sUb).replace(/^\\/+/, "")}.m3u8`, referer: origin + "/" };
     }
   } catch (error) {
-    console.log(`NguonC embed resolve failed: ${error.response?.status || error.code || error.message}`);
+    console.log(`NguonC HTTP/2/bootstrap resolve failed: ${error.message}`);
   }
   return null;
 }
@@ -551,7 +674,7 @@ async function resolveNguonCStreams(title, year, type, episodeIndex = 0, origina
         const embed = ep.embed || ep.link_embed || "";
         let referer = "https://phim.nguonc.com/";
         if (!url && embed) {
-          const extracted = await extractNguonCEmbed(embed);
+          const extracted = await extractNguonCEmbed(embed, candidate.slug);
           if (extracted?.url) {
             url = extracted.url;
             referer = extracted.referer || referer;
