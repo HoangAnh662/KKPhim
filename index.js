@@ -472,7 +472,7 @@ async function nguoncGet(path, timeout = 6000) {
 
 async function nguoncHttp2(url, { method = "GET", headers = {}, body = "", timeout = 9000, redirects = 2 } = {}) {
   const target = new URL(url);
-  const args = ["--http2", "--compressed", "-sS", "-D", "-", "-o", "-", "-w", "\\n__KKPHIM_STATUS__%{http_code}", "--max-time", String(Math.ceil(timeout / 1000))];
+  const args = ["--http2", "--compressed", "-sS", "-D", "-", "-o", "-", "-w", "\n__KKPHIM_STATUS__%{http_code}", "--max-time", String(Math.ceil(timeout / 1000))];
   if (method !== "GET") args.push("-X", method);
   const mergedHeaders = { "User-Agent": NGUONC_UA, "Accept": "*/*", ...headers };
   for (const [key, value] of Object.entries(mergedHeaders)) args.push("-H", `${key}: ${value}`);
@@ -483,17 +483,17 @@ async function nguoncHttp2(url, { method = "GET", headers = {}, body = "", timeo
   if (result.error) throw new Error(`curl HTTP/2 failed: ${result.error.message}`);
   if (result.status !== 0) throw new Error(`curl HTTP/2 failed: ${String(result.stderr || "").slice(0, 400)}`);
   const raw = String(result.stdout || "");
-  const marker = "\\n__KKPHIM_STATUS__";
+  const marker = "\n__KKPHIM_STATUS__";
   const markerAt = raw.lastIndexOf(marker);
   if (markerAt < 0) throw new Error("curl HTTP/2 returned no status marker");
   const status = Number(raw.slice(markerAt + marker.length).trim());
   const response = raw.slice(0, markerAt);
-  const headerEnd = response.indexOf("\\r\\n\\r\\n");
+  const headerEnd = response.indexOf("\r\n\r\n");
   if (headerEnd < 0) throw new Error("curl HTTP/2 returned malformed headers");
   const headerText = response.slice(0, headerEnd);
   const responseBody = response.slice(headerEnd + 4);
   const responseHeaders = {};
-  for (const line of headerText.split(/\\r?\\n/).slice(1)) {
+  for (const line of headerText.split(/\r?\n/).slice(1)) {
     const pos = line.indexOf(":");
     if (pos > 0) responseHeaders[line.slice(0, pos).trim().toLowerCase()] = line.slice(pos + 1).trim();
   }
