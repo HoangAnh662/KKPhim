@@ -42,7 +42,7 @@ function actualType(movie, episodes = []) {
     const tmdbType = String(movie?.tmdb?.type || "").toLowerCase();
     if (tmdbType === "tv") return "series";
     if (tmdbType === "movie") return "movie";
-    const total = Number(String(movie?.episode_total || "").match(/^\\s*(\\d+)/)?.[1] || 0);
+    const total = Number(String(movie?.episode_total || "").match(/^\s*(\d+)/)?.[1] || 0);
     const maxEpisodes = Math.max(0, ...episodes.map(server =>
       Array.isArray(server?.server_data) ? server.server_data.length : 0
     ));
@@ -62,7 +62,7 @@ async function getDetailType(slug) {
   if (pending) return pending;
 
   const request = withDetailLimit(() =>
-    axios.get(`${API}/phim/${encodeURIComponent(slug)}`, { timeout: 6000 })
+    axios.get(\`\${API}/phim/\${encodeURIComponent(slug)}\`, { timeout: 6000 })
   ).then(detail => {
     const type = actualType(detail.data?.movie, detail.data?.episodes || []);
     detailTypeCache.set(slug, {
@@ -75,9 +75,9 @@ async function getDetailType(slug) {
     // Briefly damp repeated requests when the upstream API rate-limits us.
     if (status === 429) {
       detailTypeCache.set(slug, { type: null, expiresAt: Date.now() + RATE_LIMIT_CACHE_TTL });
-      console.log(`Search type check rate-limited: ${slug}`);
+      console.log(\`Search type check rate-limited: \${slug}\`);
     } else {
-      console.log(`Search type check failed: ${slug} - ${error.message}`);
+      console.log(\`Search type check failed: \${slug} - \${error.message}\`);
     }
     return null;
   }).finally(() => {
