@@ -626,8 +626,9 @@ async function buildNguonCStreamsUncached(candidate, movie, title, type, episode
 
       const embed = ep.embed || ep.link_embed || "";
       let referer = "https://phim.nguonc.com/";
+      let extracted = null;
       if (!url && embed) {
-        const extracted = await extractNguonCEmbed(embed, candidate.slug, moviePageUrl);
+        extracted = await extractNguonCEmbed(embed, candidate.slug, moviePageUrl);
         if (extracted?.url) {
           url = extracted.url;
           referer = extracted.referer || referer;
@@ -651,11 +652,14 @@ async function buildNguonCStreamsUncached(candidate, movie, title, type, episode
           name: displayName,
           title: `NguonC • ${server.server_name || "Server"}${ep.name && !/^full$/i.test(String(ep.name).trim()) ? ` • ${ep.name}` : ""}`,
           url,
-          behaviorHints: { proxyHeaders: { request: {
-            "User-Agent": NGUONC_UA,
-            "Referer": referer,
-            "Origin": new URL(referer).origin
-          } } }
+          behaviorHints: {
+            ...(isHlsUrl ? { filename: `${candidate.slug || "nguonc"}.m3u8` } : {}),
+            proxyHeaders: { request: {
+              "User-Agent": NGUONC_UA,
+              "Referer": referer,
+              "Origin": new URL(referer).origin
+            } }
+          }
         }];
       }
       if (embed && /^https?:\/\//i.test(embed)) {
