@@ -968,4 +968,11 @@ async function resolveNguonCStreams(title, year, type, episodeIndex = 0, origina
   return [];
 }
 
-module.exports = { resolveNguonCStreams };
+module.exports = {
+  resolveNguonCStreams,
+  syncNguonCCatalogIndex,
+  refreshNguonCIndexHead,
+  nguoncIndexState,
+  nguoncCatalogIndex,
+  NGUONC_INDEX_MAX_PAGES
+};
