@@ -124,12 +124,14 @@ function searchVariants(query) {
   const normalized = normalizeText(query);
   const variants = [String(query || "").trim(), normalized].filter(Boolean);
 
-  // Support the common Vietnamese and English names used for the two
-  // Journey to the West: Conquering the Demons films.
-  if (/tay du ky moi tinh ngoai truyen|journey to the west conquering the demons/.test(normalized)) {
+  // "Mối tình ngoại truyện" is often searched without the "Tây Du Ký"
+  // prefix. Search both English/Vietnamese catalog titles; year validation
+  // during stream resolution keeps the 2013 original and 2017 sequel apart.
+  if (/moi tinh ngoai truyen|journey to the west conquering the demons|journey to the west the demons strike back/.test(normalized)) {
+    variants.push("Tây Du Ký: Mối Tình Ngoại Truyện");
     variants.push("Journey to the West: Conquering the Demons");
     variants.push("Journey to the West Conquering the Demons");
-    if (/\\b2\\b|phan 2|part 2|demons strike back/.test(normalized)) {
+    if (/\\b2\\b|phan 2|part 2|demons strike back|2017/.test(normalized)) {
       variants.push("Journey to the West: The Demons Strike Back");
       variants.push("Tây Du Ký: Mối Tình Ngoại Truyện 2");
     }
