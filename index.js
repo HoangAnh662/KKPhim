@@ -554,7 +554,16 @@ function nguoncTitleScore(item, wantedNames) {
 }
 
 function nguoncSearchQueries(names = [], year = "") {
-  const queries = [...names].filter(Boolean).map(value => String(value).trim()).filter(Boolean);
+  // Keep the first occurrence of each normalized title to avoid duplicate API
+  // requests when aliases differ only by accents, punctuation or spacing.
+  const seen = new Set();
+  const queries = [...names].filter(Boolean).map(value => String(value).trim()).filter(Boolean)
+    .filter(value => {
+      const key = normalizeText(value);
+      if (!key || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
   const normalized = queries.map(normalizeText).join(" ");
   // NguonC uses this Vietnamese title for A Chinese Odyssey / Đại Thoại Tây Du.
   if (/dai thoai tay du|chinese odyssey|nguyet quang bao hap/.test(normalized)) {
@@ -759,10 +768,12 @@ async function extractNguonCEmbed(embed, slug, moviePageUrl = "") {
     const origin = new URL(embed).origin;
     const movieUrl = (typeof moviePageUrl === "string" && moviePageUrl.startsWith("http")) ? moviePageUrl : `https://phim.nguonc.com/phim/${encodeURIComponent(slug)}`;
     const movieOrigin = new URL(movieUrl).origin;
+    const embedStartedAt = Date.now();
     const shell = await nguoncHttp2(embed, {
       headers: { "referer": movieUrl },
       timeout: 10000
     });
+    const shellMs = Date.now() - embedStartedAt;
     const bootstrapMatch = shell.text.match(/<script[^>]+id=["']stream-bootstrap["'][^>]*>([\s\S]*?)<\/script>/i);
     if (bootstrapMatch) {
       const bootstrapMeta = JSON.parse(bootstrapMatch[1].trim());
@@ -780,6 +791,7 @@ async function extractNguonCEmbed(embed, slug, moviePageUrl = "") {
           path_chunks: true,
           bootstrap_format: "aesgcm-v1"
         });
+        const bootstrapStartedAt = Date.now();
         const posted = await nguoncHttp2(apiUrl, {
           method: "POST",
           headers: {
@@ -790,9 +802,11 @@ async function extractNguonCEmbed(embed, slug, moviePageUrl = "") {
           body: postBody,
           timeout: 10000
         });
+        const bootstrapMs = Date.now() - bootstrapStartedAt;
         let opened = decryptNguonCBootstrap(JSON.parse(posted.text), apiUrl);
         let playlist = opened?.preissued?.playlist || "";
         if (!playlist && opened?.bootstrap && !opened?.turnstileEnabled) {
+          const issueStartedAt = Date.now();
           const issue = await nguoncHttp2(apiUrl, {
             method: "POST",
             headers: { "content-type": "application/json", "origin": origin, "referer": embed },
@@ -807,10 +821,15 @@ async function extractNguonCEmbed(embed, slug, moviePageUrl = "") {
             }),
             timeout: 10000
           });
+          const issueMs = Date.now() - issueStartedAt;
+          console.log(`[KKPHIM_PERF] nguonc-embed slug=${slug} shell=${shellMs}ms bootstrap=${bootstrapMs}ms issue=${issueMs}ms`);
           playlist = JSON.parse(issue.text)?.playlist || "";
         }
         if (playlist && /^https?:\/\//i.test(playlist)) {
+          const playlistStartedAt = Date.now();
           const probe = await nguoncHttp2(playlist, { headers: { "referer": embed }, timeout: 10000 });
+          const playlistMs = Date.now() - playlistStartedAt;
+          console.log(`[KKPHIM_PERF] nguonc-embed slug=${slug} shell=${shellMs}ms bootstrap=${bootstrapMs}ms playlist=${playlistMs}ms`);
           if (probe.text.trimStart().startsWith("#EXTM3U")) {
             console.log(`NguonC bootstrap ${playlistFormat} resolved playlist for ${slug}`);
             return { url: playlist, referer: embed, playlistText: probe.text };
@@ -1324,40 +1343,49 @@ async function resolveNguonCStreams(title, year, type, episodeIndex = 0, origina
   perf.candidates = candidates.length;
   console.log(`NguonC ranked candidates: ${candidates.map(item => `${item.slug}(${item._nguoncScore.toFixed(2)},idMatch=${!!item._nguoncIdMatch},yearDiff=${item._nguoncYearDistance})`).join(", ")}`);
 
-  // Fetch ranked details concurrently, but resolve playback only for the
-  // best candidate first to avoid unnecessary HLS requests and NguonC 429s.
-  const detailStartedAt = Date.now();
-  const detailResults = await Promise.allSettled(candidates.map(candidate =>
-    getNguonCDetail(candidate.slug)
-  ));
-  perf.detailMs = Date.now() - detailStartedAt;
-  for (let i = 0; i < detailResults.length; i++) {
-    const result = detailResults[i];
-    if (result.status === "rejected") {
-      console.log(`NguonC detail failed for ${candidates[i].slug}: ${result.reason?.message || result.reason}`);
-      continue;
-    }
-    const movie = result.value;
-    const detailSeason = nguoncSeason({ name: movie?.name || movie?.title, original_name: movie?.original_name, slug: candidates[i].slug, season: movie?.season, season_number: movie?.season_number });
-    if (type === "series" && Number.isInteger(requestedSeason) && requestedSeason > 0 &&
-        detailSeason !== null && detailSeason !== requestedSeason) {
-      console.log(`NguonC detail season rejected "${candidates[i].slug}": requested=S${requestedSeason}, detail=S${detailSeason}`);
-      continue;
-    }
-    console.log(`NguonC detail "${candidates[i].slug}" -> ${Array.isArray(movie?.episodes) ? movie.episodes.length : 0} server(s)`);
-    try {
-      const playbackStartedAt = Date.now();
-      const streams = await buildNguonCStreams(candidates[i], movie, title, type, episodeIndex);
-      perf.playbackMs += Date.now() - playbackStartedAt;
-      if (streams.length) {
-        perf.streams = streams.length;
-        console.log(`[KKPHIM_PERF] nguonc total=${Date.now() - perfStartedAt}ms search=${perf.searchMs}ms index=${perf.indexMs}ms detail=${perf.detailMs}ms playback=${perf.playbackMs}ms queries=${perf.queries} candidates=${perf.candidates} streams=${perf.streams} result=ok`);
-        console.log(`NguonC matched "${title}" -> ${candidates[i].slug}, returned ${streams.length} stream(s)`);
-        return streams;
+  // Fetch details in small ranked batches. The previous implementation waited
+  // for all candidates (up to 8) before attempting playback, even if the top
+  // candidate was already playable. Two-at-a-time preserves ranking while
+  // allowing playback to start without waiting for low-ranked candidates.
+  const DETAIL_BATCH_SIZE = 2;
+  for (let batchStart = 0; batchStart < candidates.length; batchStart += DETAIL_BATCH_SIZE) {
+    const batch = candidates.slice(batchStart, batchStart + DETAIL_BATCH_SIZE);
+    const detailStartedAt = Date.now();
+    const detailResults = await Promise.allSettled(batch.map(candidate =>
+      getNguonCDetail(candidate.slug)
+    ));
+    perf.detailMs += Date.now() - detailStartedAt;
+
+    for (let offset = 0; offset < detailResults.length; offset++) {
+      const candidateIndex = batchStart + offset;
+      const candidate = candidates[candidateIndex];
+      const result = detailResults[offset];
+      if (result.status === "rejected") {
+        console.log(`NguonC detail failed for ${candidate.slug}: ${result.reason?.message || result.reason}`);
+        continue;
       }
-      console.log(`NguonC candidate has no playable/embed stream: ${candidates[i].slug}`);
-    } catch (error) {
-      console.log(`NguonC stream resolve failed for ${candidates[i].slug}: ${error.message}`);
+      const movie = result.value;
+      const detailSeason = nguoncSeason({ name: movie?.name || movie?.title, original_name: movie?.original_name, slug: candidate.slug, season: movie?.season, season_number: movie?.season_number });
+      if (type === "series" && Number.isInteger(requestedSeason) && requestedSeason > 0 &&
+          detailSeason !== null && detailSeason !== requestedSeason) {
+        console.log(`NguonC detail season rejected "${candidate.slug}": requested=S${requestedSeason}, detail=S${detailSeason}`);
+        continue;
+      }
+      console.log(`NguonC detail "${candidate.slug}" -> ${Array.isArray(movie?.episodes) ? movie.episodes.length : 0} server(s)`);
+      try {
+        const playbackStartedAt = Date.now();
+        const streams = await buildNguonCStreams(candidate, movie, title, type, episodeIndex);
+        perf.playbackMs += Date.now() - playbackStartedAt;
+        if (streams.length) {
+          perf.streams = streams.length;
+          console.log(`[KKPHIM_PERF] nguonc total=${Date.now() - perfStartedAt}ms search=${perf.searchMs}ms index=${perf.indexMs}ms detail=${perf.detailMs}ms playback=${perf.playbackMs}ms queries=${perf.queries} candidates=${perf.candidates} streams=${perf.streams} detailBatches=${Math.ceil((candidateIndex + 1) / DETAIL_BATCH_SIZE)} result=ok`);
+          console.log(`NguonC matched "${title}" -> ${candidate.slug}, returned ${streams.length} stream(s)`);
+          return streams;
+        }
+        console.log(`NguonC candidate has no playable/embed stream: ${candidate.slug}`);
+      } catch (error) {
+        console.log(`NguonC stream resolve failed for ${candidate.slug}: ${error.message}`);
+      }
     }
   }
   console.log(`[KKPHIM_PERF] nguonc total=${Date.now() - perfStartedAt}ms search=${perf.searchMs}ms index=${perf.indexMs}ms detail=${perf.detailMs}ms playback=${perf.playbackMs}ms queries=${perf.queries} candidates=${perf.candidates} streams=0 result=unplayable`);
