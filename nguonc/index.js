@@ -222,18 +222,33 @@ function validateNguonCDetail(movie, candidate, wantedNames, year, type, request
   return { ok: true, detailTitleScore, yearDistance, detailType };
 }
 
+async function requestNguoncWith429Retry(request, label) {
+  try {
+    return await request();
+  } catch (error) {
+    if (Number(error.response?.status) !== 429) throw error;
+    const retryAfter = Number(error.response?.headers?.["retry-after"]);
+    const waitMs = Number.isFinite(retryAfter) && retryAfter > 0
+      ? Math.min(2500, retryAfter * 1000)
+      : 700;
+    console.log(`NguonC rate limited (429) at ${label}; retrying once after ${waitMs}ms`);
+    await new Promise(resolve => setTimeout(resolve, waitMs));
+    return await request();
+  }
+}
+
 async function nguoncGet(path, timeout = 6000) {
   const ttl = path.startsWith("/films/search") ? 45_000 : path.startsWith("/film/") ? 5 * 60_000 : 30_000;
   return cachedRequest("nguonc:" + path, ttl, async () => {
-    const relayUrl = String(process.env.NGUONC_RELAY_URL || "").replace(/\/+$/, "");
+    const relayUrl = String(process.env.NGUONC_RELAY_URL || "").replace(/\\/+$/, "");
     const relayKey = process.env.NGUONC_RELAY_KEY || "";
     if (relayUrl && relayKey) {
       try {
-        const response = await axios.get(relayUrl + "/proxy", {
+        const response = await requestNguoncWith429Retry(() => axios.get(relayUrl + "/proxy", {
           params: { path },
           timeout,
           headers: { "X-Relay-Key": relayKey, "Accept": "application/json,text/plain,*/*" }
-        });
+        }), "Singapore relay");
         console.log(`NguonC relay Singapore OK: ${path}`);
         return response.data;
       } catch (error) {
@@ -243,18 +258,21 @@ async function nguoncGet(path, timeout = 6000) {
     let lastError;
     for (const base of NGUONC_APIS) {
       try {
-        const response = await axios.get(base + path, {
+        const response = await requestNguoncWith429Retry(() => axios.get(base + path, {
           timeout,
           headers: {
             "User-Agent": NGUONC_UA,
             "Accept": "application/json,text/plain,*/*",
             "Referer": "https://phim.nguonc.com/"
           }
-        });
+        }), base);
         return response.data;
       } catch (error) {
         lastError = error;
         console.log(`NguonC API ${base + path} failed: ${error.response?.status || error.code || error.message}`);
+        // A second 429 means the upstream is still throttling us. Do not fan
+        // the same request out to every origin and amplify the rate limit.
+        if (Number(error.response?.status) === 429) break;
       }
     }
     throw lastError || new Error("NguonC API unavailable");
@@ -605,6 +623,14 @@ async function resolveNguonCByImdbId(imdbId, type, episodeIndex = 0) {
   return streams;
 }
 
+function nguoncAudioLabel(server, episode) {
+  const hint = [server?.server_name, server?.name, episode?.name, episode?.label, episode?.lang, episode?.language]
+    .filter(Boolean).join(" ").normalize("NFD").replace(/[\\u0300-\\u036f]/g, "").toLowerCase();
+  if (/thuyet\\s*minh|long\\s*tieng|longtieng|\\bdub(?:bed)?\\b|\\bdubbing\\b/.test(hint)) return "Thuyết minh";
+  if (/viet\\s*sub|vietsub|phu\\s*de|phude|\\bsub(?:title)?\\b/.test(hint)) return "Vietsub";
+  return "Chưa rõ ngôn ngữ";
+}
+
 async function buildNguonCStreamsUncached(candidate, movie, title, type, episodeIndex = 0) {
   const servers = Array.isArray(movie?.episodes) ? movie.episodes : [];
   const apiMoviePageUrl = [movie?.url, movie?.link, movie?.movie_url, candidate?.url, candidate?.link]
@@ -650,7 +676,7 @@ async function buildNguonCStreamsUncached(candidate, movie, title, type, episode
         }
         return [{
           name: displayName,
-          title: `NguonC • ${server.server_name || "Server"}${ep.name && !/^full$/i.test(String(ep.name).trim()) ? ` • ${ep.name}` : ""}`,
+          title: `NguonC • ${nguoncAudioLabel(server, ep)} • ${server.server_name || "Server"}${ep.name && !/^full$/i.test(String(ep.name).trim()) ? ` • ${ep.name}` : ""}`,
           url,
           behaviorHints: {
             ...(isHlsUrl ? { filename: `${candidate.slug || "nguonc"}.m3u8` } : {}),
@@ -665,7 +691,7 @@ async function buildNguonCStreamsUncached(candidate, movie, title, type, episode
       if (embed && /^https?:\/\//i.test(embed)) {
         return [{
           name: displayName,
-          title: `NguonC • ${server.server_name || "Server"}${ep.name && !/^full$/i.test(String(ep.name).trim()) ? ` • ${ep.name}` : ""} • Mở trình duyệt`,
+          title: `NguonC • ${nguoncAudioLabel(server, ep)} • ${server.server_name || "Server"}${ep.name && !/^full$/i.test(String(ep.name).trim()) ? ` • ${ep.name}` : ""} • Mở trình duyệt`,
           externalUrl: embed
         }];
       }
