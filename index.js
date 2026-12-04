@@ -762,7 +762,7 @@ function decryptNguonCBootstrap(envelope, apiUrl) {
   return JSON.parse(plain.toString("utf8"));
 }
 
-async function extractNguonCEmbed(embed, slug, moviePageUrl = "") {
+async function extractNguonCEmbedOnce(embed, slug, moviePageUrl = "") {
   if (!embed || !/^https?:\/\//i.test(embed)) return null;
   try {
     const origin = new URL(embed).origin;
@@ -826,11 +826,19 @@ async function extractNguonCEmbed(embed, slug, moviePageUrl = "") {
           playlist = JSON.parse(issue.text)?.playlist || "";
         }
         if (playlist && /^https?:\/\//i.test(playlist)) {
-          // Return the HLS master URL directly. Stremio/player selects the
-          // rendition; KKPhim no longer downloads the playlist just to build
-          // separate quality entries.
-          console.log(`[KKPHIM_PERF] nguonc-embed slug=${slug} shell=${shellMs}ms bootstrap=${bootstrapMs}ms playlistProbe=skipped`);
-          console.log(`NguonC bootstrap ${playlistFormat} returned master playlist for ${slug}`);
+          // Lightweight validation only: fetch the beginning of the HLS
+          // playlist, without parsing quality variants or downloading segments.
+          const probeStartedAt = Date.now();
+          const probe = await nguoncHttp2(playlist, {
+            headers: { "referer": embed, "Range": "bytes=0-4095" },
+            timeout: 5000
+          });
+          const probeMs = Date.now() - probeStartedAt;
+          if (!/^\s*#EXTM3U\b/m.test(probe.text)) {
+            throw new Error("NguonC playlist probe returned non-HLS content");
+          }
+          console.log(`[KKPHIM_PERF] nguonc-embed slug=${slug} shell=${shellMs}ms bootstrap=${bootstrapMs}ms playlistProbe=${probeMs}ms valid=true`);
+          console.log(`NguonC bootstrap ${playlistFormat} returned a validated master playlist for ${slug}`);
           return { url: playlist, referer: embed };
         }
         if (opened?.turnstileEnabled) {
@@ -850,6 +858,21 @@ async function extractNguonCEmbed(embed, slug, moviePageUrl = "") {
   } catch (error) {
     console.log(`NguonC HTTP/2/bootstrap resolve failed: ${error.message}`);
   }
+  return null;
+}
+
+
+async function extractNguonCEmbed(embed, slug, moviePageUrl = "") {
+  // If a signed playlist is expired/invalid, request a fresh embed/bootstrap
+  // once. Never return a URL that failed the lightweight HLS probe.
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const extracted = await extractNguonCEmbedOnce(embed, slug, moviePageUrl);
+    if (extracted?.url) return extracted;
+    if (attempt === 1) {
+      console.log(`NguonC playlist invalid or expired for ${slug}; refreshing embed once`);
+    }
+  }
+  console.log(`NguonC playlist could not be validated after one refresh: ${slug}`);
   return null;
 }
 
