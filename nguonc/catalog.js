@@ -124,17 +124,25 @@ function searchVariants(query) {
   const normalized = normalizeText(query);
   const variants = [String(query || "").trim(), normalized].filter(Boolean);
 
-  // "Mối tình ngoại truyện" is often searched without the "Tây Du Ký"
-  // prefix. Search both English/Vietnamese catalog titles; year validation
-  // during stream resolution keeps the 2013 original and 2017 sequel apart.
-  if (/moi tinh ngoai truyen|journey to the west conquering the demons|journey to the west the demons strike back/.test(normalized)) {
-    variants.push("Tây Du Ký: Mối Tình Ngoại Truyện");
+  // In this NguonC integration, the short Vietnamese title "Mối Tình
+  // Ngoại Truyện" refers to the sequel (2017): Tây Du Ký 2.
+  // Keep the 2013 original separate and only search it when its English
+  // title is explicitly requested.
+  const sequelQuery = /moi tinh ngoai truyen/.test(normalized) ||
+    /journey to the west the demons strike back|demons strike back|\\b2017\\b|\\b2\\b|phan 2|part 2/.test(normalized);
+  const originalQuery = /journey to the west conquering the demons|conquering the demons|\\b2013\\b/.test(normalized);
+
+  if (sequelQuery) {
+    variants.push("Tây Du Ký 2: Mối Tình Ngoại Truyện");
+    variants.push("Tây Du Ký: Mối Tình Ngoại Truyện 2");
+    variants.push("Journey to the West: The Demons Strike Back");
+    variants.push("Journey to the West The Demons Strike Back");
+  }
+
+  if (originalQuery) {
+    variants.push("Tây Du Ký: Mối Tình Ngoại Truyện (2013)");
     variants.push("Journey to the West: Conquering the Demons");
     variants.push("Journey to the West Conquering the Demons");
-    if (/\\b2\\b|phan 2|part 2|demons strike back|2017/.test(normalized)) {
-      variants.push("Journey to the West: The Demons Strike Back");
-      variants.push("Tây Du Ký: Mối Tình Ngoại Truyện 2");
-    }
   }
 
   if (/dai thoai tay du|chinese odyssey|nguyet quang bao hap/.test(normalized)) {
