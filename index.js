@@ -683,23 +683,43 @@ async function resolveNguonCFallback(movie, type, episodeIndex) {
 
 async function resolveNguonCFallbackFromId(id, type, episodeIndex) {
   try {
+    const parts = String(id || "").split(":");
     let title = "";
     let originalTitle = "";
     let year = "";
+    let requestedSeason = null;
+    const wantedIds = new Set();
+    let resolvedEpisodeIndex = Number.isInteger(episodeIndex) ? episodeIndex : 0;
+
     if (String(id).startsWith("tt")) {
-      const imdbId = String(id).split(":")[0];
+      const imdbId = parts[0];
       const canonical = await getCanonicalImdbMetadata(imdbId, type);
       title = canonical?.title || "";
       year = canonical?.year || "";
+      wantedIds.add(imdbId.toLowerCase());
+      if (type === "series" && Number(parts[1]) > 0) requestedSeason = Number(parts[1]);
+      if (type === "series" && Number(parts[2]) > 0) resolvedEpisodeIndex = Number(parts[2]) - 1;
     } else if (String(id).startsWith("kkphim:")) {
-      const slug = String(id).slice("kkphim:".length).split(":")[0];
-      const yearMatch = slug.match(/(?:^|-)((?:19|20)\d{2})(?:-|$)/);
+      const slug = parts[1] || "";
+      const yearMatch = slug.match(/(?:^|-)((?:19|20)\\d{2})(?:-|$)/);
       year = yearMatch?.[1] || "";
-      title = slug.replace(/(?:^|-)(?:19|20)\d{2}(?=-|$)/g, "").replace(/-/g, " ").trim();
+      title = slug.replace(/(?:^|-)(?:19|20)\\d{2}(?=-|$)/g, "").replace(/-/g, " ").trim();
+      requestedSeason = type === "series" ? extractSeason({ name: title, slug }) : null;
+      if (parts[2] && Number.isFinite(Number(parts[2]))) resolvedEpisodeIndex = Number(parts[2]);
       if (!year) return [];
+    } else if (String(id).startsWith("tmdb:")) {
+      const season = Number(parts[2]);
+      const episode = Number(parts[3]);
+      if (type === "series" && season > 0) requestedSeason = season;
+      if (type === "series" && episode > 0) resolvedEpisodeIndex = episode - 1;
+      return [];
     }
+
     if (!title) return [];
-    return await resolveNguonCStreams(title, year, type, episodeIndex, originalTitle);
+    return await resolveNguonCStreams(
+      title, year, type, resolvedEpisodeIndex, originalTitle,
+      requestedSeason, [title, originalTitle].filter(Boolean), wantedIds
+    );
   } catch (error) {
     console.log("NguonC ID fallback error:", error.message);
     return [];
@@ -905,7 +925,7 @@ return { streams };
       error.message
     );
 
-    const nguoncStreams = await resolveNguonCFallbackFromId(id, type, episodeIndex);
+    const nguoncStreams = await resolveNguonCFallbackFromId(id, type, undefined);
     return { streams: nguoncStreams };
   }
 }
