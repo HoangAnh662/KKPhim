@@ -1707,64 +1707,6 @@ app.use("/", getRouter(builder.getInterface()));
 
 app.listen(port, () => {
   console.log(`KKPhim addon running on port ${port}`);
-  if (process.env.KKPHIM_SMOKE_TEST === "1") {
-    setTimeout(async () => {
-      const cases = [
-        { search: "The Boy", type: "movie" },
-        { search: "Avatar", type: "movie" },
-        { search: "Breaking Bad", type: "series" }
-      ];
-      for (const testCase of cases) {
-        const startedAt = Date.now();
-        try {
-          const catalogUrl = `http://127.0.0.1:${port}/catalog/${testCase.type}/kkphim-${testCase.type}/search=${encodeURIComponent(testCase.search)}.json`;
-          const catalogResponse = await axios.get(catalogUrl, { timeout: 25000 });
-          const metas = Array.isArray(catalogResponse.data?.metas) ? catalogResponse.data.metas : [];
-          const kkCount = metas.filter(meta => String(meta.id || "").startsWith("kkphim:")).length;
-          const nguonMetas = metas.filter(meta => String(meta.id || "").startsWith("nguonc:"));
-          const normalized = value => normalizeText(value || "");
-          const duplicateCount = nguonMetas.filter(meta => metas.some(primary =>
-            String(primary.id || "").startsWith("kkphim:") &&
-            normalized(primary.name) === normalized(meta.name) &&
-            (!primary.releaseInfo || !meta.releaseInfo ||
-              Math.abs(Number(primary.releaseInfo) - Number(meta.releaseInfo)) <= 1)
-          )).length;
-          console.log(`[SMOKE_CATALOG] query="${testCase.search}" type=${testCase.type} total=${metas.length} kkphim=${kkCount} nguonc=${nguonMetas.length} duplicateTitles=${duplicateCount} elapsed=${Date.now() - startedAt}ms`);
-          const primary = metas.find(meta => String(meta.id || "").startsWith("kkphim:"));
-          if (primary) {
-            try {
-              const primaryStream = await axios.get(
-                `http://127.0.0.1:${port}/stream/${testCase.type}/${encodeURIComponent(primary.id)}.json`,
-                { timeout: 20000 }
-              );
-              const primaryStreams = Array.isArray(primaryStream.data?.streams) ? primaryStream.data.streams : [];
-              console.log(`[SMOKE_KKPHIM_STREAM] query="${testCase.search}" id="${primary.id}" streams=${primaryStreams.length} firstTitle="${primaryStreams[0]?.title || "none"}"`);
-            } catch (error) {
-              console.log(`[SMOKE_KKPHIM_STREAM] query="${testCase.search}" error="${error.response?.status || ""} ${error.message}"`);
-            }
-          }
-          const candidate = nguonMetas[0];
-          if (!candidate) {
-            console.log(`[SMOKE_META_STREAM] query="${testCase.search}" result=no_nguonc_candidate`);
-            continue;
-          }
-          const encodedId = encodeURIComponent(candidate.id);
-          const metaResponse = await axios.get(
-            `http://127.0.0.1:${port}/meta/${testCase.type}/${encodedId}.json`,
-            { timeout: 12000 }
-          );
-          const streamResponse = await axios.get(
-            `http://127.0.0.1:${port}/stream/${testCase.type}/${encodedId}.json`,
-            { timeout: 20000 }
-          );
-          const streams = Array.isArray(streamResponse.data?.streams) ? streamResponse.data.streams : [];
-          console.log(`[SMOKE_META_STREAM] query="${testCase.search}" id="${candidate.id}" meta=${metaResponse.data?.meta?.name || "missing"} streams=${streams.length} elapsed=${Date.now() - startedAt}ms`);
-        } catch (error) {
-          console.log(`[SMOKE_INTEGRATION_ERROR] query="${testCase.search}" error="${error.response?.status || ""} ${error.message}"`);
-        }
-      }
-    }, 4000);
-  }
   if (typeof syncNguonCCatalogIndex === "function") {
     setTimeout(() => syncNguonCCatalogIndex({ full: false }), 1500);
   }
