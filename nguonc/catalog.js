@@ -30,7 +30,6 @@ async function get(path) {
   const now = Date.now();
   const cached = cache.get(key);
   if (cached && cached.expiresAt > now) return cached.promise;
-
   const promise = (async () => {
     const relayUrl = String(process.env.NGUONC_RELAY_URL || "").replace(/\\/+$/, "");
     const relayKey = process.env.NGUONC_RELAY_KEY || "";
@@ -79,7 +78,6 @@ async function get(path) {
     if (cache.get(key)?.promise === promise) cache.delete(key);
     throw error;
   });
-
   cache.set(key, { promise, expiresAt: now + 45_000 });
   if (cache.size > 300) {
     for (const [cacheKey, entry] of cache) {
@@ -89,7 +87,6 @@ async function get(path) {
   }
   return promise;
 }
-
 function titleScore(item, query) {
   const wanted = normalizeText(query);
   const wantedTokens = wanted.split(" ").filter(Boolean);
@@ -120,43 +117,11 @@ function titleScore(item, query) {
   }
   return best;
 }
-function searchVariants(query) {
-  const normalized = normalizeText(query);
-  const variants = [String(query || "").trim(), normalized].filter(Boolean);
-
-  // In this NguonC integration, the short Vietnamese title "Mối Tình
-  // Ngoại Truyện" refers to the sequel (2017): Tây Du Ký 2.
-  // Keep the 2013 original separate and only search it when its English
-  // title is explicitly requested.
-  const sequelQuery = /moi tinh ngoai truyen/.test(normalized) ||
-    /journey to the west the demons strike back|demons strike back|\\b2017\\b|\\b2\\b|phan 2|part 2/.test(normalized);
-  const originalQuery = /journey to the west conquering the demons|conquering the demons|\\b2013\\b/.test(normalized);
-
-  if (sequelQuery) {
-    variants.push("Tây Du Ký 2: Mối Tình Ngoại Truyện");
-    variants.push("Tây Du Ký: Mối Tình Ngoại Truyện 2");
-    variants.push("Journey to the West: The Demons Strike Back");
-    variants.push("Journey to the West The Demons Strike Back");
-  }
-
-  if (originalQuery) {
-    variants.push("Tây Du Ký: Mối Tình Ngoại Truyện (2013)");
-    variants.push("Journey to the West: Conquering the Demons");
-    variants.push("Journey to the West Conquering the Demons");
-  }
-
-  if (/dai thoai tay du|chinese odyssey|nguyet quang bao hap/.test(normalized)) {
-    variants.push("Tây Du Ký 2 Đại Thoại Tây Du");
-    variants.push("Tây Du Ký Đại Thoại Tây Du");
-    variants.push("A Chinese Odyssey");
-  }
-
-  return [...new Set(variants.map(value => value.trim()).filter(Boolean))];
-}
 async function searchNguonCCatalog({ search, type }) {
   const query = String(search || "").trim();
   if (!query) return [];
-  const queries = searchVariants(query);
+  const normalized = normalizeText(query);
+  const queries = [...new Set([query, normalized].filter(Boolean))];
   const results = await Promise.allSettled(queries.map(async keyword => ({
     keyword,
     payload: await get("/films/search?keyword=" + encodeURIComponent(keyword) + "&page=1")
@@ -170,7 +135,7 @@ async function searchNguonCCatalog({ search, type }) {
     const items = extractItems(result.value.payload);
     for (const item of items) {
       if (!item?.slug || itemType(item, type) !== type) continue;
-      const score = Math.max(...queries.map(keyword => titleScore(item, keyword)));
+      const score = titleScore(item, query);
       if (score < 0.35) continue;
       const previous = bySlug.get(String(item.slug));
       if (!previous || score > previous._score) bySlug.set(String(item.slug), { ...item, _score: score });
