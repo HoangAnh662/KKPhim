@@ -2,7 +2,7 @@ const filterSearchResult = require("./search-type-filter");
 const { addonBuilder, getRouter } = require("stremio-addon-sdk");
 const express = require("express");
 const axios = require("axios");
-const { resolveNguonCStreams } = require("./nguonc");
+const { resolveNguonCStreams, syncNguonCCatalogIndex, refreshNguonCIndexHead, nguoncIndexState, nguoncCatalogIndex, NGUONC_INDEX_MAX_PAGES } = require("./nguonc");
 const API = "https://phimapi.com";
 const GENRES = {
   "hanh-dong": "Hành động",
@@ -1562,11 +1562,23 @@ app.get("/config/:genres/manifest.json", (req, res) => {
 app.use("/config/:genres", (req, res, next) => {
   getRouter(builder.getInterface())(req, res, next);
 });
+app.get("/nguonc-index-status", (req, res) => {
+  res.json({
+    ...nguoncIndexState,
+    syncPromise: undefined,
+    indexedMovies: nguoncCatalogIndex.size,
+    configuredMaxPages: NGUONC_INDEX_MAX_PAGES
+  });
+});
+
 app.get("/", (req, res) => {
   res.redirect("/configure");
 });
 app.use("/", getRouter(builder.getInterface()));
 
 app.listen(port, () => {
-console.log(`KKPhim addon running on port ${port}`);
+  console.log(`KKPhim addon running on port ${port}`);
+  setTimeout(() => syncNguonCCatalogIndex({ full: false }), 1500);
+  const refreshTimer = setInterval(refreshNguonCIndexHead, 10 * 60_000);
+  if (typeof refreshTimer.unref === "function") refreshTimer.unref();
 });
