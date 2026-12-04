@@ -522,7 +522,7 @@ async function probeNguonCHls(url, referer) {
   try {
     const master = await readPlaylist(url);
     if (!master.ok) return master;
-    const masterLines = master.body.split(/\\r?\\n/).map(line => line.trim());
+    const masterLines = master.body.split(String.fromCharCode(10)).map(line => line.trim());
     let variantUri = "";
     for (let i = 0; i < masterLines.length; i++) {
       if (!masterLines[i].startsWith("#EXT-X-STREAM-INF:")) continue;
@@ -547,7 +547,7 @@ async function probeNguonCHls(url, referer) {
     }
     return { ok: true, checked: "master_and_rendition" };
   } catch (error) {
-    const status = Number(String(error.message || "").match(/HTTP\\/2 (\\d{3})/)?.[1] || 0);
+    const status = Number(String(error.message || "").match(/HTTP[^0-9]*([0-9]{3})/)?.[1] || 0);
     if (status === 404 || status === 410) return { ok: false, definitive: true, reason: "http_" + status };
     console.log(`NguonC HLS probe indeterminate for ${url}: ${error.message}`);
     return { ok: null, definitive: false, reason: status ? "http_" + status : "network_or_timeout" };
