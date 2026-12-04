@@ -2,6 +2,7 @@ const filterSearchResult = require("./search-type-filter");
 const { addonBuilder, getRouter } = require("stremio-addon-sdk");
 const express = require("express");
 const axios = require("axios");
+const { resolveNguonCStreams } = require("./nguonc");
 const API = "https://phimapi.com";
 const GENRES = {
   "hanh-dong": "Hành động",
@@ -662,6 +663,24 @@ builder.defineMetaHandler(async ({ type, id }) => {
 // STREAM
 // =========================
 
+async function resolveNguonCFallback(movie, type, episodeIndex) {
+  try {
+    const sourceMovie = movie || {};
+    const title = sourceMovie.name || sourceMovie.origin_name || "";
+    if (!title) return [];
+    return await resolveNguonCStreams(
+      title,
+      sourceMovie.year || "",
+      type,
+      episodeIndex,
+      sourceMovie.origin_name || ""
+    );
+  } catch (error) {
+    console.log("NguonC fallback isolated error:", error.message);
+    return [];
+  }
+}
+
 async function resolveStreamUncached({ type, id }) {
   try {
     let response;
@@ -800,7 +819,8 @@ async function resolveStreamUncached({ type, id }) {
       : response.data.episodes || [];
 
     if (!servers.length) {
-      return { streams: [] };
+      const nguoncStreams = await resolveNguonCFallback(response.data?.movie, type, episodeIndex);
+      return { streams: nguoncStreams };
     }
 const movieName =
   response.data.movie?.name ||
@@ -842,6 +862,13 @@ if (/4K|2160/i.test(qualityRaw)) {
   title: `KKPhim • ${serverName}${resolution ? ` • ${resolution}` : ""}`,
   url: episode.link_m3u8
 });
+  }
+}
+if (!streams.length) {
+  const nguoncStreams = await resolveNguonCFallback(response.data?.movie, type, episodeIndex);
+  if (nguoncStreams.length) {
+    console.log("NguonC fallback supplied streams after KKPhim returned none");
+    return { streams: nguoncStreams };
   }
 }
 return { streams };
