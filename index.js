@@ -2,7 +2,13 @@ const filterSearchResult = require("./search-type-filter");
 const { addonBuilder, getRouter } = require("stremio-addon-sdk");
 const express = require("express");
 const axios = require("axios");
-const { resolveNguonCStreams, syncNguonCCatalogIndex, refreshNguonCIndexHead, nguoncIndexState, nguoncCatalogIndex, NGUONC_INDEX_MAX_PAGES } = require("./nguonc");
+let nguoncModule = {};
+try {
+  nguoncModule = require("./nguonc");
+} catch (error) {
+  console.error("NguonC module disabled; KKPhim continues without it:", error.message);
+}
+const { resolveNguonCStreams, syncNguonCCatalogIndex, refreshNguonCIndexHead, nguoncIndexState, nguoncCatalogIndex, NGUONC_INDEX_MAX_PAGES } = nguoncModule;
 const API = "https://phimapi.com";
 const GENRES = {
   "hanh-dong": "Hành động",
@@ -665,6 +671,7 @@ builder.defineMetaHandler(async ({ type, id }) => {
 
 async function resolveNguonCFallback(movie, type, episodeIndex) {
   try {
+    if (typeof resolveNguonCStreams !== "function") return [];
     const sourceMovie = movie || {};
     const title = sourceMovie.name || sourceMovie.origin_name || "";
     if (!title) return [];
@@ -683,6 +690,7 @@ async function resolveNguonCFallback(movie, type, episodeIndex) {
 
 async function resolveNguonCFallbackFromId(id, type, episodeIndex) {
   try {
+    if (typeof resolveNguonCStreams !== "function") return [];
     const parts = String(id || "").split(":");
     let title = "";
     let originalTitle = "";
@@ -1564,10 +1572,10 @@ app.use("/config/:genres", (req, res, next) => {
 });
 app.get("/nguonc-index-status", (req, res) => {
   res.json({
-    ...nguoncIndexState,
+    ...(nguoncIndexState || { status: "disabled", lastError: "NguonC module unavailable" }),
     syncPromise: undefined,
-    indexedMovies: nguoncCatalogIndex.size,
-    configuredMaxPages: NGUONC_INDEX_MAX_PAGES
+    indexedMovies: nguoncCatalogIndex?.size || 0,
+    configuredMaxPages: NGUONC_INDEX_MAX_PAGES || 0
   });
 });
 
@@ -1578,7 +1586,11 @@ app.use("/", getRouter(builder.getInterface()));
 
 app.listen(port, () => {
   console.log(`KKPhim addon running on port ${port}`);
-  setTimeout(() => syncNguonCCatalogIndex({ full: false }), 1500);
-  const refreshTimer = setInterval(refreshNguonCIndexHead, 10 * 60_000);
-  if (typeof refreshTimer.unref === "function") refreshTimer.unref();
+  if (typeof syncNguonCCatalogIndex === "function") {
+    setTimeout(() => syncNguonCCatalogIndex({ full: false }), 1500);
+  }
+  if (typeof refreshNguonCIndexHead === "function") {
+    const refreshTimer = setInterval(refreshNguonCIndexHead, 10 * 60_000);
+    if (typeof refreshTimer.unref === "function") refreshTimer.unref();
+  }
 });
