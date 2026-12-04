@@ -225,6 +225,21 @@ function validateNguonCDetail(movie, candidate, wantedNames, year, type, request
 async function nguoncGet(path, timeout = 6000) {
   const ttl = path.startsWith("/films/search") ? 45_000 : path.startsWith("/film/") ? 5 * 60_000 : 30_000;
   return cachedRequest("nguonc:" + path, ttl, async () => {
+    const relayUrl = String(process.env.NGUONC_RELAY_URL || "").replace(/\/+$/, "");
+    const relayKey = process.env.NGUONC_RELAY_KEY || "";
+    if (relayUrl && relayKey) {
+      try {
+        const response = await axios.get(relayUrl + "/proxy", {
+          params: { path },
+          timeout,
+          headers: { "X-Relay-Key": relayKey, "Accept": "application/json,text/plain,*/*" }
+        });
+        console.log(`NguonC relay Singapore OK: ${path}`);
+        return response.data;
+      } catch (error) {
+        console.log(`NguonC relay failed (${error.response?.status || error.code || error.message}); falling back to direct API`);
+      }
+    }
     let lastError;
     for (const base of NGUONC_APIS) {
       try {
