@@ -701,9 +701,9 @@ async function resolveNguonCFallbackFromId(id, type, episodeIndex) {
       if (type === "series" && Number(parts[2]) > 0) resolvedEpisodeIndex = Number(parts[2]) - 1;
     } else if (String(id).startsWith("kkphim:")) {
       const slug = parts[1] || "";
-      const yearMatch = slug.match(/(?:^|-)((?:19|20)\\d{2})(?:-|$)/);
+      const yearMatch = slug.match(/(?:^|-)((?:19|20)\d{2})(?:-|$)/);
       year = yearMatch?.[1] || "";
-      title = slug.replace(/(?:^|-)(?:19|20)\\d{2}(?=-|$)/g, "").replace(/-/g, " ").trim();
+      title = slug.replace(/(?:^|-)(?:19|20)\d{2}(?=-|$)/g, "").replace(/-/g, " ").trim();
       requestedSeason = type === "series" ? extractSeason({ name: title, slug }) : null;
       if (parts[2] && Number.isFinite(Number(parts[2]))) resolvedEpisodeIndex = Number(parts[2]);
       if (!year) return [];
