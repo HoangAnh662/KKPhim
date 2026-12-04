@@ -95,13 +95,17 @@ function nguoncSearchQueries(names = [], year = "") {
     queries.push("Tây Du Ký Đại Thoại Tây Du");
   }
 
-  // NguonC indexes the 2017 sequel under the shorter Vietnamese title,
-  // while TMDB/KKPhim may provide the full localized title and English title.
-  // Add the verified alternate title as a search AND matching alias, but keep
-  // the normal year validation below so the 2013 original cannot be selected.
-  if (Number(year) === 2017 &&
-      /tay du ky moi tinh ngoai truyen 2|journey to the west the demons strike back/.test(normalized)) {
+  // NguonC may index the film under the short Vietnamese title while
+  // TMDB/KKPhim supplies an English or longer localized title. Add aliases
+  // for both releases; the detail year validator prevents cross-matching.
+  if (/moi tinh ngoai truyen|journey to the west conquering the demons|journey to the west the demons strike back/.test(normalized)) {
     queries.push("Tây Du Ký: Mối Tình Ngoại Truyện");
+    queries.push("Journey to the West: Conquering the Demons");
+  }
+  if (Number(year) === 2017 &&
+      /moi tinh ngoai truyen|journey to the west the demons strike back/.test(normalized)) {
+    queries.push("Tây Du Ký: Mối Tình Ngoại Truyện 2");
+    queries.push("Journey to the West: The Demons Strike Back");
   }
 
   return [...new Set(queries)];
