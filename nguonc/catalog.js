@@ -12,12 +12,12 @@ function extractItems(payload) {
   if (Array.isArray(payload?.data?.data?.items)) return payload.data.data.items;
   return [];
 }
-function itemType(item) {
-  const raw = [item?.type, item?.category, item?.movie_type, item?.film_type,
-    item?.type_name, item?.category_name].filter(Boolean).join(" ").toLowerCase();
-  if (/series|tv|phim\s*bo|phim-bo|tvshows/.test(raw)) return "series";
-  if (/movie|single|phim\s*le|phim-le/.test(raw)) return "movie";
-  return "movie";
+function itemType(item, fallbackType = "movie") {
+  const raw = normalizeText([item?.type, item?.category, item?.movie_type, item?.film_type,
+    item?.type_name, item?.category_name].filter(Boolean).join(" "));
+  if (/series|tv|phim\s*bo|tvshows/.test(raw)) return "series";
+  if (/movie|single|phim\s*le/.test(raw)) return "movie";
+  return fallbackType;
 }
 function posterUrl(value) {
   if (!value) return undefined;
@@ -96,7 +96,7 @@ async function searchNguonCCatalog({ search, type }) {
     }
     const items = extractItems(result.value.payload);
     for (const item of items) {
-      if (!item?.slug || itemType(item) !== type) continue;
+      if (!item?.slug || itemType(item, type) !== type) continue;
       const score = titleScore(item, query);
       if (score < 0.35) continue;
       const previous = bySlug.get(String(item.slug));
@@ -105,7 +105,7 @@ async function searchNguonCCatalog({ search, type }) {
   }
   return [...bySlug.values()].slice(0, 15).map(item => ({
     id: "nguonc:" + item.slug,
-    type: itemType(item),
+    type: itemType(item, type),
     name: item.name || item.title || item.original_name || item.slug,
     poster: posterUrl(item.poster_url || item.thumb_url || item.thumb || item.poster),
     description: [item.original_name, item.year, "NguonC"].filter(Boolean).join(" • "),
