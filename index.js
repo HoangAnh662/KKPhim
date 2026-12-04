@@ -3,12 +3,18 @@ const { addonBuilder, getRouter } = require("stremio-addon-sdk");
 const express = require("express");
 const axios = require("axios");
 let nguoncModule = {};
+let searchNguonCCatalog = null;
 try {
   nguoncModule = require("./nguonc");
+  searchNguonCCatalog = require("./nguonc/catalog").searchNguonCCatalog;
 } catch (error) {
   console.error("NguonC module disabled; KKPhim continues without it:", error.message);
 }
-const { resolveNguonCStreams, syncNguonCCatalogIndex, refreshNguonCIndexHead, nguoncIndexState, nguoncCatalogIndex, NGUONC_INDEX_MAX_PAGES } = nguoncModule;
+const {
+  resolveNguonCStreams, syncNguonCCatalogIndex, refreshNguonCIndexHead,
+  nguoncIndexState, nguoncCatalogIndex, NGUONC_INDEX_MAX_PAGES,
+  getNguonCDetail, buildNguonCStreams
+} = nguoncModule;
 const API = "https://phimapi.com";
 const GENRES = {
   "hanh-dong": "Hành động",
@@ -509,27 +515,62 @@ if (id?.startsWith("genre-")) {
     // SEARCH
     // =========================
     if (search) {
-      const response = await axios.get(`${API}/v1/api/tim-kiem`, {
-        params: {
-          keyword: search,
-          page: 1
-        }
+      // Start both providers together. NguonC failure/timeout must never block
+      // or discard a successful KKPhim search.
+      const kkphimSearchPromise = axios.get(`${API}/v1/api/tim-kiem`, {
+        params: { keyword: search, page: 1 },
+        timeout: 8000
+      });
+      const nguoncSearchPromise = typeof searchNguonCCatalog === "function"
+        ? searchNguonCCatalog({ search, type })
+        : Promise.resolve([]);
+
+      const [kkphimResult, nguoncResult] = await Promise.allSettled([
+        kkphimSearchPromise,
+        nguoncSearchPromise
+      ]);
+
+      let kkphimMetas = [];
+      if (kkphimResult.status === "fulfilled") {
+        const items = kkphimResult.value.data?.data?.items ||
+          kkphimResult.value.data?.items || [];
+        kkphimMetas = items.filter(movie => movie?.slug).map(movie => ({
+          id: `kkphim:${movie.slug}`,
+          type: filterSearchResult.actualType(movie) || normalizeType(movie, "movie"),
+          name: movie.name,
+          poster: normalizeImage(movie.poster_url),
+          description: movie.origin_name || "",
+          releaseInfo: movie.year ? String(movie.year) : undefined
+        }));
+      } else {
+        console.log("KKPhim catalog search failed:", kkphimResult.reason?.message || kkphimResult.reason);
+      }
+
+      let nguoncMetas = [];
+      if (nguoncResult.status === "fulfilled" && Array.isArray(nguoncResult.value)) {
+        nguoncMetas = nguoncResult.value;
+      } else if (nguoncResult.status === "rejected") {
+        console.log("NguonC catalog search failed:", nguoncResult.reason?.message || nguoncResult.reason);
+      }
+
+      // Filter KKPhim results as before; they remain first and take priority.
+      const filteredKkphim = await filterSearchResult({ type, extra }, { metas: kkphimMetas });
+      const primaryMetas = filterKnownMissingKkphimMetas(filteredKkphim.metas || []);
+
+      // Remove duplicate titles from NguonC without suppressing remakes whose
+      // release years are clearly different.
+      const normalizeTitle = value => normalizeText(value || "");
+      const uniqueNguonc = nguoncMetas.filter(meta => {
+        if (!meta?.id || !meta.id.startsWith("nguonc:")) return false;
+        return !primaryMetas.some(primary => {
+          if (normalizeTitle(primary.name) !== normalizeTitle(meta.name)) return false;
+          const a = Number(primary.releaseInfo || 0);
+          const b = Number(meta.releaseInfo || 0);
+          return !a || !b || Math.abs(a - b) <= 1;
+        });
       });
 
-      const items =
-        response.data?.data?.items ||
-        response.data?.items ||
-        [];
-
-      const metas = items.map(movie => ({
-        id: `kkphim:${movie.slug}`,
-        type: filterSearchResult.actualType(movie) || normalizeType(movie, "movie"),
-        name: movie.name,
-        poster: normalizeImage(movie.poster_url),
-        description: movie.origin_name || ""
-      }));
-
-      return filterSearchResult({ type, extra }, { metas });
+      return { metas: [...primaryMetas, ...uniqueNguonc] };
     }
 
     // =========================
@@ -584,6 +625,43 @@ const metas = uniqueItems.map(movie => ({
 builder.defineMetaHandler(async ({ type, id }) => {
 
   try {
+
+    // NguonC catalog entries resolve through the isolated NguonC module.
+    if (id?.startsWith("nguonc:")) {
+      const slug = id.slice("nguonc:".length).split(":")[0];
+      if (!slug || typeof getNguonCDetail !== "function") return { meta: null };
+      const movie = await getNguonCDetail(slug);
+      if (!movie) return { meta: null };
+      const poster = normalizeImage(movie.poster_url || movie.thumb_url || movie.thumb || movie.poster);
+      const meta = {
+        id, type,
+        name: movie.name || movie.title || slug,
+        poster,
+        background: normalizeImage(movie.thumb_url || movie.poster_url || movie.thumb),
+        description: movie.description || movie.content || "",
+        releaseInfo: movie.year ? String(movie.year) : undefined
+      };
+      if (type === "series") {
+        const servers = Array.isArray(movie.episodes) ? movie.episodes : [];
+        const bestServer = servers.reduce((best, server) => {
+          const count = Array.isArray(server?.items) ? server.items.length :
+            Array.isArray(server?.server_data) ? server.server_data.length : 0;
+          const bestCount = Array.isArray(best?.items) ? best.items.length :
+            Array.isArray(best?.server_data) ? best.server_data.length : 0;
+          return count > bestCount ? server : best;
+        }, servers[0] || {});
+        const episodes = Array.isArray(bestServer?.items) ? bestServer.items :
+          Array.isArray(bestServer?.server_data) ? bestServer.server_data : [];
+        meta.videos = episodes.map((ep, index) => ({
+          id: `${id}:${index}`,
+          title: ep.name || `Tập ${index + 1}`,
+          thumbnail: meta.background || meta.poster,
+          season: 1,
+          episode: index + 1
+        }));
+      }
+      return { meta };
+    }
 
     // META của addon chỉ quản lý các ID nội bộ kkphim:<slug>.
     // IMDb/TMDB IDs thuộc metadata addon khác; không được biến chúng thành slug KKPhim.
@@ -738,6 +816,21 @@ async function resolveStreamUncached({ type, id }) {
   try {
     let response;
     let episodeIndex = 0;
+
+    // NguonC search suggestions use their own ID namespace and resolver.
+    if (id.startsWith("nguonc:")) {
+      const parts = id.split(":");
+      const slug = parts[1];
+      episodeIndex = parts.length >= 3 ? Number(parts[2]) : 0;
+      if (!slug || typeof getNguonCDetail !== "function" || typeof buildNguonCStreams !== "function") {
+        return { streams: [] };
+      }
+      const movie = await getNguonCDetail(slug);
+      if (!movie) return { streams: [] };
+      const candidate = { slug, name: movie.name || movie.title || slug };
+      const streams = await buildNguonCStreams(candidate, movie, candidate.name, type, episodeIndex);
+      return { streams };
+    }
 
     // =====================================
     // PHIM MỞ TỪ CATALOG KKPHIM
