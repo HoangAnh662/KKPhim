@@ -773,14 +773,37 @@ async function resolveNguonCFallback(movie, type, episodeIndex) {
   try {
     if (typeof resolveNguonCStreams !== "function") return [];
     const sourceMovie = movie || {};
-    const title = sourceMovie.name || sourceMovie.origin_name || "";
-    if (!title) return [];
+    const tmdb = sourceMovie.tmdb || {};
+    const imdb = sourceMovie.imdb || {};
+    const title = sourceMovie.name || sourceMovie.origin_name ||
+      sourceMovie.title || tmdb.name || tmdb.title || "";
+    const originalTitle = sourceMovie.origin_name || sourceMovie.original_name ||
+      sourceMovie.original_title || tmdb.original_name || tmdb.original_title || "";
+    if (!title && !originalTitle) return [];
+
+    // Pass external IDs as strong identity hints when KKPhim provides them.
+    const rawIds = [
+      tmdb.id, tmdb.tmdb_id, sourceMovie.tmdb_id, sourceMovie.tmdbId,
+      tmdb.imdb_id, tmdb.imdb, imdb.id, imdb.imdb_id,
+      sourceMovie.imdb_id, sourceMovie.imdbId,
+      typeof imdb === "string" ? imdb : null,
+      typeof sourceMovie.imdb === "string" ? sourceMovie.imdb : null
+    ].filter(value => value !== undefined && value !== null && String(value).trim());
+    const wantedIds = new Set(rawIds.map(value => String(value).trim().toLowerCase()));
+    const aliases = [...new Set([
+      title, originalTitle, sourceMovie.title, sourceMovie.original_title,
+      tmdb.name, tmdb.original_name, tmdb.title, tmdb.original_title
+    ].filter(value => typeof value === "string" && value.trim()))];
+
     return await resolveNguonCStreams(
-      title,
-      sourceMovie.year || "",
+      title || originalTitle,
+      sourceMovie.year || sourceMovie.release_year || tmdb.year || "",
       type,
       episodeIndex,
-      sourceMovie.origin_name || ""
+      originalTitle,
+      null,
+      aliases,
+      wantedIds
     );
   } catch (error) {
     console.log("NguonC fallback isolated error:", error.message);
@@ -814,7 +837,7 @@ async function resolveNguonCFallbackFromId(id, type, episodeIndex) {
       title = slug.replace(/(?:^|-)(?:19|20)\d{2}(?=-|$)/g, "").replace(/-/g, " ").trim();
       requestedSeason = type === "series" ? extractSeason({ name: title, slug }) : null;
       if (parts[2] && Number.isFinite(Number(parts[2]))) resolvedEpisodeIndex = Number(parts[2]);
-      if (!year) return [];
+      // A slug may not contain a year; title matching remains valid, with year validation applied when known.
     } else if (String(id).startsWith("tmdb:")) {
       const season = Number(parts[2]);
       const episode = Number(parts[3]);
@@ -982,13 +1005,20 @@ async function resolveStreamUncached({ type, id }) {
       }
     }
 
+    // Start NguonC independently for every resolved title, even when KKPhim
+    // already has playable links. The short cap protects KKPhim responsiveness.
+    const nguoncPromise = settleWithin(
+      resolveNguonCFallback(response.data?.movie, type, episodeIndex),
+      5000,
+      []
+    );
+
     const servers = type === "series"
       ? uniqueServerEpisodes(response.data.episodes)
       : response.data.episodes || [];
 
     if (!servers.length) {
-      const nguoncStreams = await resolveNguonCFallback(response.data?.movie, type, episodeIndex);
-      return { streams: nguoncStreams };
+      return { streams: await nguoncPromise };
     }
 const movieName =
   response.data.movie?.name ||
@@ -1032,14 +1062,11 @@ if (/4K|2160/i.test(qualityRaw)) {
 });
   }
 }
-if (!streams.length) {
-  const nguoncStreams = await resolveNguonCFallback(response.data?.movie, type, episodeIndex);
-  if (nguoncStreams.length) {
-    console.log("NguonC fallback supplied streams after KKPhim returned none");
-    return { streams: nguoncStreams };
-  }
+const nguoncStreams = await nguoncPromise;
+if (nguoncStreams.length) {
+  console.log(`NguonC parallel resolver added ${nguoncStreams.length} stream(s) alongside ${streams.length} KKPhim stream(s)`);
 }
-return { streams };
+return { streams: [...streams, ...nguoncStreams] };
 
   } catch (error) {
     console.error(
