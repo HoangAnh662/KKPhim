@@ -3,6 +3,44 @@ const { addonBuilder, getRouter } = require("stremio-addon-sdk");
 const express = require("express");
 const axios = require("axios");
 const API = "https://phimapi.com";
+const CATALOG_CACHE_TTL_MS = 30 * 1000;
+const SEARCH_CACHE_TTL_MS = 45 * 1000;
+const catalogResponseCache = new Map();
+const pendingCatalogRequests = new Map();
+
+async function getCachedCatalogResponse(url, config = {}, ttl = CATALOG_CACHE_TTL_MS) {
+  const key = JSON.stringify([url, config.params || {}]);
+  const cached = catalogResponseCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) return cached.response;
+  if (cached) catalogResponseCache.delete(key);
+
+  const pending = pendingCatalogRequests.get(key);
+  if (pending) return pending;
+
+  const request = axios.get(url, {
+    ...config,
+    timeout: config.timeout || 8000
+  }).then(response => {
+    catalogResponseCache.set(key, {
+      response,
+      expiresAt: Date.now() + ttl
+    });
+
+    if (catalogResponseCache.size > 500) {
+      for (const [cacheKey, entry] of catalogResponseCache) {
+        if (entry.expiresAt <= Date.now()) catalogResponseCache.delete(cacheKey);
+        if (catalogResponseCache.size <= 400) break;
+      }
+    }
+    return response;
+  }).finally(() => {
+    pendingCatalogRequests.delete(key);
+  });
+
+  pendingCatalogRequests.set(key, request);
+  return request;
+}
+
 const GENRES = {
   "hanh-dong": "Hành động",
   "tinh-cam": "Tình cảm",
@@ -478,7 +516,7 @@ if (id?.startsWith("genre-")) {
   const page =
     Math.floor(skip / ITEMS_PER_PAGE) + 1;
 
-  const response = await axios.get(
+  const response = await getCachedCatalogResponse(
     `${API}/v1/api/the-loai/${genre}`,
     { params: { page } }
   );
@@ -502,12 +540,12 @@ if (id?.startsWith("genre-")) {
     // SEARCH
     // =========================
     if (search) {
-      const response = await axios.get(`${API}/v1/api/tim-kiem`, {
+      const response = await getCachedCatalogResponse(`${API}/v1/api/tim-kiem`, {
         params: {
           keyword: search,
           page: 1
         }
-      });
+      }, SEARCH_CACHE_TTL_MS);
 
       const items =
         response.data?.data?.items ||
@@ -541,7 +579,7 @@ const skip = Number(extra?.skip || 0);
 // Xác định trang KKPhim cần lấy
 const page = Math.floor(skip / ITEMS_PER_PAGE) + 1;
 
-const response = await axios.get(endpoint, {
+const response = await getCachedCatalogResponse(endpoint, {
   params: { page }
 });
 
