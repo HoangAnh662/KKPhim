@@ -417,9 +417,8 @@ async function extractNguonCEmbed(embed, slug, moviePageUrl = "") {
           // Return the HLS master URL directly. Stremio/player selects the
           // rendition; KKPhim no longer downloads the playlist just to build
           // separate quality entries.
-          console.log(`[KKPHIM_PERF] nguonc-embed slug=${slug} shell=${shellMs}ms bootstrap=${bootstrapMs}ms playlistProbe=skipped`);
-          console.log(`NguonC bootstrap ${playlistFormat} returned master playlist for ${slug}`);
-          return { url: playlist, referer: embed };
+          console.log(`NguonC bootstrap ${playlistFormat} returned master playlist for ${slug}; HLS validation deferred to stream builder`);
+          return { url: playlist, referer: embed, isHlsBootstrap: true };
         }
         if (opened?.turnstileEnabled) {
           console.log("NguonC bootstrap requires Turnstile verification");
@@ -513,8 +512,15 @@ function parseNguoncHlsVariants(playlistText, playlistUrl) {
 // temporary CDN/network issue does not hide a potentially playable stream.
 async function probeNguonCHls(url, referer) {
   const headers = { referer: referer || "https://phim.nguonc.com/" };
+  const deadline = Date.now() + 2500;
   const readPlaylist = async target => {
-    const response = await nguoncHttp2(target, { headers, timeout: 4500, redirects: 3 });
+    const remaining = deadline - Date.now();
+    if (remaining <= 150) throw new Error("HLS probe budget exhausted");
+    const response = await nguoncHttp2(target, {
+      headers,
+      timeout: Math.min(1400, remaining),
+      redirects: 3
+    });
     const body = String(response.text || "").trim();
     if (!body.startsWith("#EXTM3U")) return { ok: false, definitive: true, reason: "not_hls" };
     return { ok: true, body };
@@ -630,7 +636,10 @@ async function buildNguonCStreamsUncached(candidate, movie, title, type, episode
 
       const displayName = movie?.name || candidate?.name || title || candidate.slug;
       if (url && /^https?:\/\//i.test(url)) {
-        if (/\.m3u8(?:[?#]|$)/i.test(url)) {
+        // Bootstrap URLs are HLS master playlists even when the CDN URL has no .m3u8 suffix.
+        // Probe those as well as conventional .m3u8 links before exposing them to Stremio.
+        const isHlsUrl = /\.m3u8(?:[?#]|$)/i.test(url) || extracted?.isHlsBootstrap === true;
+        if (isHlsUrl) {
           const probe = await probeNguonCHls(url, referer);
           if (probe.definitive && !probe.ok) {
             console.log(`NguonC HLS link rejected for ${candidate.slug}: ${probe.reason}`);
