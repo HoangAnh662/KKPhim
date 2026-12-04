@@ -514,15 +514,13 @@ function parseNguoncHlsVariants(playlistText, playlistUrl) {
 // temporary CDN/network issue does not hide a potentially playable stream.
 async function probeNguonCHls(url, referer) {
   const headers = { referer: referer || "https://phim.nguonc.com/" };
-  // Keep validation bounded: slow/transient CDN responses become indeterminate
-  // and remain eligible for playback; only definitive broken playlists are rejected.
-  const deadline = Date.now() + 1800;
+  const deadline = Date.now() + 2500;
   const readPlaylist = async target => {
     const remaining = deadline - Date.now();
-    if (remaining <= 100) throw new Error("HLS probe budget exhausted");
+    if (remaining <= 150) throw new Error("HLS probe budget exhausted");
     const response = await nguoncHttp2(target, {
       headers,
-      timeout: Math.min(1000, remaining),
+      timeout: Math.min(1400, remaining),
       redirects: 3
     });
     const body = String(response.text || "").trim();
