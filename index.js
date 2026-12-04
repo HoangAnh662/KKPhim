@@ -2,7 +2,48 @@ const filterSearchResult = require("./search-type-filter");
 const { addonBuilder, getRouter } = require("stremio-addon-sdk");
 const express = require("express");
 const axios = require("axios");
+let nguoncModule = {};
+let searchNguonCCatalog = null;
+try {
+  nguoncModule = require("./nguonc");
+} catch (error) {
+  console.error("NguonC stream module disabled; KKPhim continues without it:", error.message);
+}
+try {
+  searchNguonCCatalog = require("./nguonc/catalog").searchNguonCCatalog;
+} catch (error) {
+  console.error("NguonC catalog search disabled; other NguonC features remain available:", error.message);
+}
+const {
+  resolveNguonCStreams, syncNguonCCatalogIndex, refreshNguonCIndexHead,
+  nguoncIndexState, nguoncCatalogIndex, NGUONC_INDEX_MAX_PAGES,
+  getNguonCDetail, buildNguonCStreams
+} = nguoncModule;
 const API = "https://phimapi.com";
+
+// Bound the supplemental provider wait so a slow NguonC response cannot hold
+// up an otherwise successful KKPhim search.
+function settleWithin(promise, timeoutMs, fallbackValue) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve(fallbackValue);
+    }, timeoutMs);
+    Promise.resolve(promise).then(value => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    }, error => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(error);
+    });
+  });
+}
 const GENRES = {
   "hanh-dong": "Hành động",
   "tinh-cam": "Tình cảm",
@@ -70,7 +111,7 @@ catalogs: [
   }
 ],
 
-  idPrefixes: ["kkphim:", "tt", "tmdb:"]
+  idPrefixes: ["kkphim:", "nguonc:", "tt", "tmdb:"]
 };
 
 function normalizeImage(url) {
@@ -502,27 +543,62 @@ if (id?.startsWith("genre-")) {
     // SEARCH
     // =========================
     if (search) {
-      const response = await axios.get(`${API}/v1/api/tim-kiem`, {
-        params: {
-          keyword: search,
-          page: 1
-        }
+      // Start both providers together. NguonC failure/timeout must never block
+      // or discard a successful KKPhim search.
+      const kkphimSearchPromise = axios.get(`${API}/v1/api/tim-kiem`, {
+        params: { keyword: search, page: 1 },
+        timeout: 8000
+      });
+      const nguoncSearchPromise = typeof searchNguonCCatalog === "function"
+        ? settleWithin(searchNguonCCatalog({ search, type }), 5000, [])
+        : Promise.resolve([]);
+
+      const [kkphimResult, nguoncResult] = await Promise.allSettled([
+        kkphimSearchPromise,
+        nguoncSearchPromise
+      ]);
+
+      let kkphimMetas = [];
+      if (kkphimResult.status === "fulfilled") {
+        const items = kkphimResult.value.data?.data?.items ||
+          kkphimResult.value.data?.items || [];
+        kkphimMetas = items.filter(movie => movie?.slug).map(movie => ({
+          id: `kkphim:${movie.slug}`,
+          type: filterSearchResult.actualType(movie) || normalizeType(movie, "movie"),
+          name: movie.name,
+          poster: normalizeImage(movie.poster_url),
+          description: movie.origin_name || "",
+          releaseInfo: movie.year ? String(movie.year) : undefined
+        }));
+      } else {
+        console.log("KKPhim catalog search failed:", kkphimResult.reason?.message || kkphimResult.reason);
+      }
+
+      let nguoncMetas = [];
+      if (nguoncResult.status === "fulfilled" && Array.isArray(nguoncResult.value)) {
+        nguoncMetas = nguoncResult.value;
+      } else if (nguoncResult.status === "rejected") {
+        console.log("NguonC catalog search failed:", nguoncResult.reason?.message || nguoncResult.reason);
+      }
+
+      // Filter KKPhim results as before; they remain first and take priority.
+      const filteredKkphim = await filterSearchResult({ type, extra }, { metas: kkphimMetas });
+      const primaryMetas = filteredKkphim.metas || [];
+
+      // Remove duplicate titles from NguonC without suppressing remakes whose
+      // release years are clearly different.
+      const normalizeTitle = value => normalizeText(value || "");
+      const uniqueNguonc = nguoncMetas.filter(meta => {
+        if (!meta?.id || !meta.id.startsWith("nguonc:")) return false;
+        return !primaryMetas.some(primary => {
+          if (normalizeTitle(primary.name) !== normalizeTitle(meta.name)) return false;
+          const a = Number(primary.releaseInfo || 0);
+          const b = Number(meta.releaseInfo || 0);
+          return !a || !b || Math.abs(a - b) <= 1;
+        });
       });
 
-      const items =
-        response.data?.data?.items ||
-        response.data?.items ||
-        [];
-
-      const metas = items.map(movie => ({
-        id: `kkphim:${movie.slug}`,
-        type: filterSearchResult.actualType(movie) || normalizeType(movie, "movie"),
-        name: movie.name,
-        poster: normalizeImage(movie.poster_url),
-        description: movie.origin_name || ""
-      }));
-
-      return filterSearchResult({ type, extra }, { metas });
+      return { metas: [...primaryMetas, ...uniqueNguonc] };
     }
 
     // =========================
@@ -577,6 +653,43 @@ const metas = uniqueItems.map(movie => ({
 builder.defineMetaHandler(async ({ type, id }) => {
 
   try {
+
+    // NguonC catalog entries resolve through the isolated NguonC module.
+    if (id?.startsWith("nguonc:")) {
+      const slug = id.slice("nguonc:".length).split(":")[0];
+      if (!slug || typeof getNguonCDetail !== "function") return { meta: null };
+      const movie = await getNguonCDetail(slug);
+      if (!movie) return { meta: null };
+      const poster = normalizeImage(movie.poster_url || movie.thumb_url || movie.thumb || movie.poster);
+      const meta = {
+        id, type,
+        name: movie.name || movie.title || slug,
+        poster,
+        background: normalizeImage(movie.thumb_url || movie.poster_url || movie.thumb),
+        description: movie.description || movie.content || "",
+        releaseInfo: movie.year ? String(movie.year) : undefined
+      };
+      if (type === "series") {
+        const servers = Array.isArray(movie.episodes) ? movie.episodes : [];
+        const bestServer = servers.reduce((best, server) => {
+          const count = Array.isArray(server?.items) ? server.items.length :
+            Array.isArray(server?.server_data) ? server.server_data.length : 0;
+          const bestCount = Array.isArray(best?.items) ? best.items.length :
+            Array.isArray(best?.server_data) ? best.server_data.length : 0;
+          return count > bestCount ? server : best;
+        }, servers[0] || {});
+        const episodes = Array.isArray(bestServer?.items) ? bestServer.items :
+          Array.isArray(bestServer?.server_data) ? bestServer.server_data : [];
+        meta.videos = episodes.map((ep, index) => ({
+          id: `${id}:${index}`,
+          title: ep.name || `Tập ${index + 1}`,
+          thumbnail: meta.background || meta.poster,
+          season: 1,
+          episode: index + 1
+        }));
+      }
+      return { meta };
+    }
 
     // META của addon chỉ quản lý các ID nội bộ kkphim:<slug>.
     // IMDb/TMDB IDs thuộc metadata addon khác; không được biến chúng thành slug KKPhim.
@@ -662,10 +775,90 @@ builder.defineMetaHandler(async ({ type, id }) => {
 // STREAM
 // =========================
 
+async function resolveNguonCFallback(movie, type, episodeIndex) {
+  try {
+    if (typeof resolveNguonCStreams !== "function") return [];
+    const sourceMovie = movie || {};
+    const title = sourceMovie.name || sourceMovie.origin_name || "";
+    if (!title) return [];
+    return await resolveNguonCStreams(
+      title,
+      sourceMovie.year || "",
+      type,
+      episodeIndex,
+      sourceMovie.origin_name || ""
+    );
+  } catch (error) {
+    console.log("NguonC fallback isolated error:", error.message);
+    return [];
+  }
+}
+
+async function resolveNguonCFallbackFromId(id, type, episodeIndex) {
+  try {
+    if (typeof resolveNguonCStreams !== "function") return [];
+    const parts = String(id || "").split(":");
+    let title = "";
+    let originalTitle = "";
+    let year = "";
+    let requestedSeason = null;
+    const wantedIds = new Set();
+    let resolvedEpisodeIndex = Number.isInteger(episodeIndex) ? episodeIndex : 0;
+
+    if (String(id).startsWith("tt")) {
+      const imdbId = parts[0];
+      const canonical = await getCanonicalImdbMetadata(imdbId, type);
+      title = canonical?.title || "";
+      year = canonical?.year || "";
+      wantedIds.add(imdbId.toLowerCase());
+      if (type === "series" && Number(parts[1]) > 0) requestedSeason = Number(parts[1]);
+      if (type === "series" && Number(parts[2]) > 0) resolvedEpisodeIndex = Number(parts[2]) - 1;
+    } else if (String(id).startsWith("kkphim:")) {
+      const slug = parts[1] || "";
+      const yearMatch = slug.match(/(?:^|-)((?:19|20)\d{2})(?:-|$)/);
+      year = yearMatch?.[1] || "";
+      title = slug.replace(/(?:^|-)(?:19|20)\d{2}(?=-|$)/g, "").replace(/-/g, " ").trim();
+      requestedSeason = type === "series" ? extractSeason({ name: title, slug }) : null;
+      if (parts[2] && Number.isFinite(Number(parts[2]))) resolvedEpisodeIndex = Number(parts[2]);
+      if (!year) return [];
+    } else if (String(id).startsWith("tmdb:")) {
+      const season = Number(parts[2]);
+      const episode = Number(parts[3]);
+      if (type === "series" && season > 0) requestedSeason = season;
+      if (type === "series" && episode > 0) resolvedEpisodeIndex = episode - 1;
+      return [];
+    }
+
+    if (!title) return [];
+    return await resolveNguonCStreams(
+      title, year, type, resolvedEpisodeIndex, originalTitle,
+      requestedSeason, [title, originalTitle].filter(Boolean), wantedIds
+    );
+  } catch (error) {
+    console.log("NguonC ID fallback error:", error.message);
+    return [];
+  }
+}
+
 async function resolveStreamUncached({ type, id }) {
   try {
     let response;
     let episodeIndex = 0;
+
+    // NguonC search suggestions use their own ID namespace and resolver.
+    if (id.startsWith("nguonc:")) {
+      const parts = id.split(":");
+      const slug = parts[1];
+      episodeIndex = parts.length >= 3 ? Number(parts[2]) : 0;
+      if (!slug || typeof getNguonCDetail !== "function" || typeof buildNguonCStreams !== "function") {
+        return { streams: [] };
+      }
+      const movie = await getNguonCDetail(slug);
+      if (!movie) return { streams: [] };
+      const candidate = { slug, name: movie.name || movie.title || slug };
+      const streams = await buildNguonCStreams(candidate, movie, candidate.name, type, episodeIndex);
+      return { streams };
+    }
 
     // =====================================
     // PHIM MỞ TỪ CATALOG KKPHIM
@@ -701,7 +894,7 @@ async function resolveStreamUncached({ type, id }) {
           { timeout: 8000 }
         );
       } catch (error) {
-        if (error.response?.status === 404) return { streams: [] };
+        if (error.response?.status === 404) return { streams: await resolveNguonCFallbackFromId(id, type, episodeIndex) };
         throw error;
       }
       if (!response.data?.status || !response.data?.episodes?.length) {
@@ -740,7 +933,7 @@ async function resolveStreamUncached({ type, id }) {
         }
         if (!response) {
           console.log(`No KKPhim match for IMDb: ${imdbId}`);
-          return { streams: [] };
+          return { streams: await resolveNguonCFallbackFromId(id, type, episodeIndex) };
         }
       }
 
@@ -751,10 +944,10 @@ async function resolveStreamUncached({ type, id }) {
         response = await resolveImdbFallback(imdbId, type);
         if (!isMatchingImdbMovie(response, imdbId, canonical)) {
           console.log(`No verified KKPhim movie match for IMDb: ${imdbId}`);
-          return { streams: [] };
+          return { streams: await resolveNguonCFallbackFromId(id, type, episodeIndex) };
         }
       }
-      if (!response) return { streams: [] };
+      if (!response) return { streams: await resolveNguonCFallbackFromId(id, type, episodeIndex) };
     }
 
     else {
@@ -800,7 +993,8 @@ async function resolveStreamUncached({ type, id }) {
       : response.data.episodes || [];
 
     if (!servers.length) {
-      return { streams: [] };
+      const nguoncStreams = await resolveNguonCFallback(response.data?.movie, type, episodeIndex);
+      return { streams: nguoncStreams };
     }
 const movieName =
   response.data.movie?.name ||
@@ -844,6 +1038,13 @@ if (/4K|2160/i.test(qualityRaw)) {
 });
   }
 }
+if (!streams.length) {
+  const nguoncStreams = await resolveNguonCFallback(response.data?.movie, type, episodeIndex);
+  if (nguoncStreams.length) {
+    console.log("NguonC fallback supplied streams after KKPhim returned none");
+    return { streams: nguoncStreams };
+  }
+}
 return { streams };
 
   } catch (error) {
@@ -853,7 +1054,8 @@ return { streams };
       error.message
     );
 
-    return { streams: [] };
+    const nguoncStreams = await resolveNguonCFallbackFromId(id, type, undefined);
+    return { streams: nguoncStreams };
   }
 }
 
@@ -1489,11 +1691,27 @@ app.get("/config/:genres/manifest.json", (req, res) => {
 app.use("/config/:genres", (req, res, next) => {
   getRouter(builder.getInterface())(req, res, next);
 });
+app.get("/nguonc-index-status", (req, res) => {
+  res.json({
+    ...(nguoncIndexState || { status: "disabled", lastError: "NguonC module unavailable" }),
+    syncPromise: undefined,
+    indexedMovies: nguoncCatalogIndex?.size || 0,
+    configuredMaxPages: NGUONC_INDEX_MAX_PAGES || 0
+  });
+});
+
 app.get("/", (req, res) => {
   res.redirect("/configure");
 });
 app.use("/", getRouter(builder.getInterface()));
 
 app.listen(port, () => {
-console.log(`KKPhim addon running on port ${port}`);
+  console.log(`KKPhim addon running on port ${port}`);
+  if (typeof syncNguonCCatalogIndex === "function") {
+    setTimeout(() => syncNguonCCatalogIndex({ full: false }), 1500);
+  }
+  if (typeof refreshNguonCIndexHead === "function") {
+    const refreshTimer = setInterval(refreshNguonCIndexHead, 10 * 60_000);
+    if (typeof refreshTimer.unref === "function") refreshTimer.unref();
+  }
 });
