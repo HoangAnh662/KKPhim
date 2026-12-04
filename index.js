@@ -1084,18 +1084,25 @@ const resolvedStreamCache = new Map();
 const pendingStreamResolutions = new Map();
 
 builder.defineStreamHandler(async ({ type, id }) => {
+  const perfStartedAt = Date.now();
   const key = `stream:${type}:${id}`;
   const now = Date.now();
   const cached = resolvedStreamCache.get(key);
 
   if (cached && cached.expiresAt > now) {
-    console.log(`Stream cache hit: ${type} ${id}`);
+    console.log(`[KKPHIM_STREAM_PERF] total=0ms cache=hit type=${type} id=${id} streams=${cached.streams.length}`);
     return { streams: cached.streams };
   }
   if (cached) resolvedStreamCache.delete(key);
 
   const pending = pendingStreamResolutions.get(key);
-  if (pending) return pending;
+  if (pending) {
+    return pending.then(result => {
+      const streams = Array.isArray(result?.streams) ? result.streams : [];
+      console.log(`[KKPHIM_STREAM_PERF] total=${Date.now() - perfStartedAt}ms cache=coalesced type=${type} id=${id} streams=${streams.length}`);
+      return result;
+    });
+  }
 
   const request = resolveStreamUncached({ type, id })
     .then(result => {
@@ -1106,7 +1113,12 @@ builder.defineStreamHandler(async ({ type, id }) => {
           expiresAt: Date.now() + 30_000
         });
       }
+      console.log(`[KKPHIM_STREAM_PERF] total=${Date.now() - perfStartedAt}ms cache=miss type=${type} id=${id} streams=${streams.length}`);
       return result;
+    })
+    .catch(error => {
+      console.log(`[KKPHIM_STREAM_PERF] total=${Date.now() - perfStartedAt}ms cache=miss type=${type} id=${id} streams=0 error=${String(error.message || error).slice(0, 180)}`);
+      throw error;
     })
     .finally(() => pendingStreamResolutions.delete(key));
 
