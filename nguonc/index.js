@@ -507,6 +507,41 @@ function parseNguoncHlsVariants(playlistText, playlistUrl) {
   return [...unique.values()].sort((a, b) => b.height - a.height);
 }
 
+// Lightweight HLS health check: verify the master playlist and one selected
+// rendition playlist, without downloading video segments. Definitive dead/invalid
+// responses are rejected; transient blocks/timeouts remain indeterminate so a
+// temporary CDN/network issue does not hide a potentially playable stream.
+async function probeNguonCHls(url, referer) {
+  const headers = { referer: referer || "https://phim.nguonc.com/" };
+  const readPlaylist = async target => {
+    const response = await nguoncHttp2(target, { headers, timeout: 4500, redirects: 3 });
+    const body = String(response.text || "").trim();
+    if (!body.startsWith("#EXTM3U")) return { ok: false, definitive: true, reason: "not_hls" };
+    return { ok: true, body };
+  };
+  try {
+    const master = await readPlaylist(url);
+    if (!master.ok) return master;
+    const firstVariant = parseNguoncHlsVariants(master.body, url)[0];
+    if (!firstVariant) {
+      const hasMediaEntries = /#EXTINF:|#EXT-X-TARGETDURATION:|#EXT-X-MEDIA-SEQUENCE:/i.test(master.body);
+      return hasMediaEntries ? { ok: true, checked: "media_playlist" } : { ok: false, definitive: true, reason: "empty_playlist" };
+    }
+    const rendition = await readPlaylist(firstVariant.url);
+    if (!rendition.ok) return { ...rendition, reason: "rendition_" + rendition.reason };
+    const hasMediaEntries = /#EXTINF:|#EXT-X-TARGETDURATION:|#EXT-X-MEDIA-SEQUENCE:/i.test(rendition.body);
+    if (!hasMediaEntries && !/#EXT-X-STREAM-INF:/i.test(rendition.body)) {
+      return { ok: false, definitive: true, reason: "empty_rendition" };
+    }
+    return { ok: true, checked: "master_and_rendition" };
+  } catch (error) {
+    const status = Number(String(error.message || "").match(/HTTP\\/2 (\\d{3})/)?.[1] || 0);
+    if (status === 404 || status === 410) return { ok: false, definitive: true, reason: "http_" + status };
+    console.log(`NguonC HLS probe indeterminate for ${url}: ${error.message}`);
+    return { ok: null, definitive: false, reason: status ? "http_" + status : "network_or_timeout" };
+  }
+}
+
 async function resolveNguoncHlsChoices(url, referer, playlistText = "") {
   try {
     // Reuse the playlist already fetched and validated during embed resolution.
@@ -583,6 +618,14 @@ async function buildNguonCStreamsUncached(candidate, movie, title, type, episode
 
       const displayName = movie?.name || candidate?.name || title || candidate.slug;
       if (url && /^https?:\/\//i.test(url)) {
+        if (/\.m3u8(?:[?#]|$)/i.test(url)) {
+          const probe = await probeNguonCHls(url, referer);
+          if (probe.definitive && !probe.ok) {
+            console.log(`NguonC HLS link rejected for ${candidate.slug}: ${probe.reason}`);
+            return [];
+          }
+          console.log(`NguonC HLS link check for ${candidate.slug}: ${probe.ok === true ? "ok" : "indeterminate"} (${probe.checked || probe.reason || "unknown"})`);
+        }
         return [{
           name: displayName,
           title: `NguonC • ${server.server_name || "Server"}${ep.name && !/^full$/i.test(String(ep.name).trim()) ? ` • ${ep.name}` : ""}`,
