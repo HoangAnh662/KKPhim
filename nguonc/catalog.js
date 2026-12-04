@@ -63,19 +63,31 @@ async function get(path) {
 }
 function titleScore(item, query) {
   const wanted = normalizeText(query);
-  const names = [item?.name, item?.original_name, item?.title].filter(Boolean).map(normalizeText);
-  if (!wanted) return 0;
+  const wantedTokens = wanted.split(" ").filter(Boolean);
+  const names = [item?.name, item?.original_name, item?.title]
+    .filter(Boolean).map(normalizeText);
+  if (!wanted || !wantedTokens.length) return 0;
   let best = 0;
   for (const name of names) {
-    if (name === wanted) best = Math.max(best, 1);
-    else if (name.includes(wanted) || wanted.includes(name)) best = Math.max(best, 0.82);
-    else {
-      const a = new Set(name.split(" "));
-      const b = new Set(wanted.split(" "));
-      const overlap = [...a].filter(token => b.has(token)).length;
-      const denominator = Math.max(a.size, b.size);
-      if (denominator) best = Math.max(best, overlap / denominator);
+    if (!name) continue;
+    if (name === wanted) {
+      best = Math.max(best, 1);
+      continue;
     }
+    // Match complete words/phrases only. Avoid false positives such as
+    // "Avatar" matching "Avataro Sentai Donbrothers".
+    if ((` ${name} `).includes(` ${wanted} `)) {
+      best = Math.max(best, 0.92);
+      continue;
+    }
+    const nameTokens = name.split(" ").filter(Boolean);
+    const nameSet = new Set(nameTokens);
+    const wantedSet = new Set(wantedTokens);
+    const overlap = [...wantedSet].filter(token => nameSet.has(token)).length;
+    if (!overlap) continue;
+    const recall = overlap / wantedSet.size;
+    const precision = overlap / nameSet.size;
+    best = Math.max(best, recall * (0.75 + 0.25 * precision));
   }
   return best;
 }
