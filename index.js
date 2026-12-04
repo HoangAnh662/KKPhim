@@ -585,20 +585,14 @@ if (id?.startsWith("genre-")) {
       const filteredKkphim = await filterSearchResult({ type, extra }, { metas: kkphimMetas });
       const primaryMetas = filteredKkphim.metas || [];
 
-      // Remove duplicate titles from NguonC without suppressing remakes whose
-      // release years are clearly different.
-      const normalizeTitle = value => normalizeText(value || "");
-      const uniqueNguonc = nguoncMetas.filter(meta => {
-        if (!meta?.id || !meta.id.startsWith("nguonc:")) return false;
-        return !primaryMetas.some(primary => {
-          if (normalizeTitle(primary.name) !== normalizeTitle(meta.name)) return false;
-          const a = Number(primary.releaseInfo || 0);
-          const b = Number(meta.releaseInfo || 0);
-          return !a || !b || Math.abs(a - b) <= 1;
-        });
-      });
+      // Keep both providers visible, including matching titles.
+      // Each provider has its own ID namespace so users can choose which
+      // source to open and play.
+      const visibleNguonc = nguoncMetas.filter(meta =>
+        meta?.id && meta.id.startsWith("nguonc:")
+      );
 
-      return { metas: [...primaryMetas, ...uniqueNguonc] };
+      return { metas: [...primaryMetas, ...visibleNguonc] };
     }
 
     // =========================
