@@ -649,6 +649,55 @@ function nguoncSeason(item) {
   });
 }
 
+function nguoncKnownType(item) {
+  const raw = [
+    item?.type, item?.category, item?.movie_type, item?.film_type,
+    item?.type_name, item?.category_name
+  ].filter(Boolean).join(" ").toLowerCase();
+  if (!raw) return null;
+  if (/series|tv|phim\\s*bo|truyen\\s*hinh|tv\\s*show/.test(raw)) return "series";
+  if (/movie|film|phim\\s*le|single/.test(raw)) return "movie";
+  return null;
+}
+
+// Re-check the actual detail payload before returning a stream. Search/index
+// metadata alone is not sufficient proof that the resolved detail is the
+// requested title, year, type, or season.
+function validateNguonCDetail(movie, candidate, wantedNames, year, type, requestedSeason) {
+  if (!movie || typeof movie !== "object") return { ok: false, reason: "missing detail" };
+
+  const detailTitleScore = nguoncTitleScore(movie, wantedNames);
+  if (detailTitleScore < 0.72) {
+    return { ok: false, reason: `detail title mismatch (score=${detailTitleScore.toFixed(2)})` };
+  }
+
+  const detailYear = movie.year || movie.release_year || movie.releaseYear;
+  const yearDistance = nguoncYearDistance(detailYear, year);
+  if (yearDistance !== 99 && yearDistance > 1) {
+    return { ok: false, reason: `detail year mismatch (requested=${year}, detail=${detailYear})` };
+  }
+
+  const detailType = nguoncKnownType(movie) || nguoncKnownType(candidate);
+  if (type && detailType && detailType !== type) {
+    return { ok: false, reason: `detail type mismatch (requested=${type}, detail=${detailType})` };
+  }
+
+  if (type === "series" && Number.isInteger(requestedSeason) && requestedSeason > 0) {
+    const detailSeason = nguoncSeason({
+      name: movie.name || movie.title,
+      original_name: movie.original_name,
+      slug: candidate?.slug,
+      season: movie.season,
+      season_number: movie.season_number
+    });
+    if (detailSeason !== null && detailSeason !== requestedSeason) {
+      return { ok: false, reason: `detail season mismatch (requested=S${requestedSeason}, detail=S${detailSeason})` };
+    }
+  }
+
+  return { ok: true, detailTitleScore, yearDistance, detailType };
+}
+
 async function nguoncGet(path, timeout = 6000) {
   const ttl = path.startsWith("/films/search") ? 45_000 : path.startsWith("/film/") ? 5 * 60_000 : 30_000;
   return cachedRequest("nguonc:" + path, ttl, async () => {
@@ -1076,7 +1125,8 @@ const nguoncIndexState = {
   lastRefreshAt: null,
   syncPromise: null
 };
-const NGUONC_INDEX_MAX_PAGES = Math.max(1, Number(process.env.NGUONC_INDEX_MAX_PAGES || 1000));
+// Keep the in-memory fallback index deliberately shallow; live search remains primary.
+const NGUONC_INDEX_MAX_PAGES = Math.max(1, Math.min(5, Number(process.env.NGUONC_INDEX_MAX_PAGES || 5)));
 const NGUONC_INDEX_CONCURRENCY = Math.max(1, Math.min(3, Number(process.env.NGUONC_INDEX_CONCURRENCY || 2)));
 
 function nguoncPagination(payload) {
@@ -1357,13 +1407,19 @@ async function resolveNguonCStreams(title, year, type, episodeIndex = 0, origina
         continue;
       }
       const movie = result.value;
-      const detailSeason = nguoncSeason({ name: movie?.name || movie?.title, original_name: movie?.original_name, slug: candidate.slug, season: movie?.season, season_number: movie?.season_number });
-      if (type === "series" && Number.isInteger(requestedSeason) && requestedSeason > 0 &&
-          detailSeason !== null && detailSeason !== requestedSeason) {
-        console.log(`NguonC detail season rejected "${candidate.slug}": requested=S${requestedSeason}, detail=S${detailSeason}`);
+      const detailValidation = validateNguonCDetail(
+        movie,
+        candidate,
+        [title, originalTitle, ...aliasNames],
+        year,
+        type,
+        requestedSeason
+      );
+      if (!detailValidation.ok) {
+        console.log(`NguonC detail rejected "${candidate.slug}" for "${title}": ${detailValidation.reason}`);
         continue;
       }
-      console.log(`NguonC detail "${candidate.slug}" -> ${Array.isArray(movie?.episodes) ? movie.episodes.length : 0} server(s)`);
+      console.log(`NguonC detail "${candidate.slug}" validated (titleScore=${detailValidation.detailTitleScore.toFixed(2)}, type=${detailValidation.detailType || "unknown"}) -> ${Array.isArray(movie?.episodes) ? movie.episodes.length : 0} server(s)`);
       try {
         const playbackStartedAt = Date.now();
         const streams = await buildNguonCStreams(candidate, movie, title, type, episodeIndex);
@@ -2554,7 +2610,7 @@ app.use("/", getRouter(builder.getInterface()));
 app.listen(port, () => {
   console.log(`KKPhim addon running on port ${port}`);
   // Start catalog indexing after the HTTP server is accepting requests.
-  setTimeout(() => syncNguonCCatalogIndex({ full: true }), 1500);
+  setTimeout(() => syncNguonCCatalogIndex({ full: false }), 1500);
   const refreshTimer = setInterval(refreshNguonCIndexHead, 10 * 60_000);
   if (typeof refreshTimer.unref === "function") refreshTimer.unref();
 });
