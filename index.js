@@ -20,6 +20,30 @@ const {
   getNguonCDetail, buildNguonCStreams
 } = nguoncModule;
 const API = "https://phimapi.com";
+
+// Bound the supplemental provider wait so a slow NguonC response cannot hold
+// up an otherwise successful KKPhim search.
+function settleWithin(promise, timeoutMs, fallbackValue) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve(fallbackValue);
+    }, timeoutMs);
+    Promise.resolve(promise).then(value => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    }, error => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(error);
+    });
+  });
+}
 const GENRES = {
   "hanh-dong": "Hành động",
   "tinh-cam": "Tình cảm",
@@ -526,7 +550,7 @@ if (id?.startsWith("genre-")) {
         timeout: 8000
       });
       const nguoncSearchPromise = typeof searchNguonCCatalog === "function"
-        ? searchNguonCCatalog({ search, type })
+        ? settleWithin(searchNguonCCatalog({ search, type }), 5000, [])
         : Promise.resolve([]);
 
       const [kkphimResult, nguoncResult] = await Promise.allSettled([
