@@ -655,8 +655,8 @@ function nguoncKnownType(item) {
     item?.type_name, item?.category_name
   ].filter(Boolean).join(" ").toLowerCase();
   if (!raw) return null;
-  if (/series|tv|phim\\s*bo|truyen\\s*hinh|tv\\s*show/.test(raw)) return "series";
-  if (/movie|film|phim\\s*le|single/.test(raw)) return "movie";
+  if (/series|tv|phim[\s_-]*bo|truyen[\s_-]*hinh|tv[\s_-]*show/.test(raw)) return "series";
+  if (/movie|film|phim[\s_-]*le|single/.test(raw)) return "movie";
   return null;
 }
 
