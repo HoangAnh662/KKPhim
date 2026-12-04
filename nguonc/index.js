@@ -522,12 +522,24 @@ async function probeNguonCHls(url, referer) {
   try {
     const master = await readPlaylist(url);
     if (!master.ok) return master;
-    const firstVariant = parseNguoncHlsVariants(master.body, url)[0];
-    if (!firstVariant) {
+    const masterLines = master.body.split(/\\r?\\n/).map(line => line.trim());
+    let variantUri = "";
+    for (let i = 0; i < masterLines.length; i++) {
+      if (!masterLines[i].startsWith("#EXT-X-STREAM-INF:")) continue;
+      for (let j = i + 1; j < masterLines.length; j++) {
+        if (!masterLines[j] || masterLines[j].startsWith("#")) continue;
+        variantUri = masterLines[j];
+        break;
+      }
+      if (variantUri) break;
+    }
+    let firstVariantUrl = "";
+    try { if (variantUri) firstVariantUrl = new URL(variantUri, url).toString(); } catch (_) {}
+    if (!firstVariantUrl) {
       const hasMediaEntries = /#EXTINF:|#EXT-X-TARGETDURATION:|#EXT-X-MEDIA-SEQUENCE:/i.test(master.body);
       return hasMediaEntries ? { ok: true, checked: "media_playlist" } : { ok: false, definitive: true, reason: "empty_playlist" };
     }
-    const rendition = await readPlaylist(firstVariant.url);
+    const rendition = await readPlaylist(firstVariantUrl);
     if (!rendition.ok) return { ...rendition, reason: "rendition_" + rendition.reason };
     const hasMediaEntries = /#EXTINF:|#EXT-X-TARGETDURATION:|#EXT-X-MEDIA-SEQUENCE:/i.test(rendition.body);
     if (!hasMediaEntries && !/#EXT-X-STREAM-INF:/i.test(rendition.body)) {
