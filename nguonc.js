@@ -21,12 +21,12 @@ function cachedRequest(key, ttlMs, loader) {
   return promise;
 }
 function normalizeText(value = "") {
-  return String(value).normalize("NFD").replace(/[\\u0300-\\u036f]/g, "")
+  return String(value).normalize("NFD").replace(/[\u0300-\u036f]/g, "")
     .toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 }
 function extractSeason(movie) {
   const value = [movie?.name, movie?.origin_name, movie?.slug].filter(Boolean).join(" ");
-  const match = value.match(/(?:phần|phan|season|ss)\\s*[-_. ]*([0-9]{1,2})\\b/i);
+  const match = value.match(/(?:phần|phan|season|ss)\s*[-_. ]*([0-9]{1,2})\b/i);
   return match ? Number(match[1]) : null;
 }
 
