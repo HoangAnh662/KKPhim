@@ -1707,6 +1707,43 @@ app.use("/", getRouter(builder.getInterface()));
 
 app.listen(port, () => {
   console.log(`KKPhim addon running on port ${port}`);
+  if (process.env.KKPHIM_SMOKE_TEST === "1") {
+    setTimeout(async () => {
+      const cases = [
+        { search: "The Boy", type: "movie" },
+        { search: "Avatar", type: "movie" },
+        { search: "Breaking Bad", type: "series" }
+      ];
+      for (const testCase of cases) {
+        const startedAt = Date.now();
+        const [kkphim, nguonc] = await Promise.allSettled([
+          axios.get(`${API}/v1/api/tim-kiem`, {
+            params: { keyword: testCase.search, page: 1 }, timeout: 8000
+          }),
+          typeof searchNguonCCatalog === "function"
+            ? searchNguonCCatalog(testCase)
+            : Promise.resolve([])
+        ]);
+        const kkItems = kkphim.status === "fulfilled"
+          ? (kkphim.value.data?.data?.items || kkphim.value.data?.items || [])
+          : [];
+        const nguonItems = nguonc.status === "fulfilled" ? nguonc.value : [];
+        console.log(`[SMOKE_SEARCH] query="${testCase.search}" type=${testCase.type} kkphim=${kkItems.length} nguonc=${nguonItems.length} elapsed=${Date.now() - startedAt}ms nguoncError=${nguonc.status === "rejected" ? (nguonc.reason?.message || nguonc.reason) : "none"}`);
+        for (const candidate of nguonItems.slice(0, 2)) {
+          try {
+            const movie = await getNguonCDetail(candidate.id.slice("nguonc:".length));
+            const streams = await buildNguonCStreams(
+              { slug: candidate.id.slice("nguonc:".length), name: candidate.name },
+              movie, candidate.name, testCase.type, 0
+            );
+            console.log(`[SMOKE_PLAYBACK] query="${testCase.search}" candidate="${candidate.name}" detail="${movie?.name || movie?.title || "missing"}" servers=${Array.isArray(movie?.episodes) ? movie.episodes.length : 0} streams=${streams.length}`);
+          } catch (error) {
+            console.log(`[SMOKE_PLAYBACK] query="${testCase.search}" candidate="${candidate.name}" error="${error.message}"`);
+          }
+        }
+      }
+    }, 4000);
+  }
   if (typeof syncNguonCCatalogIndex === "function") {
     setTimeout(() => syncNguonCCatalogIndex({ full: false }), 1500);
   }
