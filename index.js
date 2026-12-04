@@ -583,7 +583,7 @@ if (id?.startsWith("genre-")) {
 
       // Filter KKPhim results as before; they remain first and take priority.
       const filteredKkphim = await filterSearchResult({ type, extra }, { metas: kkphimMetas });
-      const primaryMetas = filterKnownMissingKkphimMetas(filteredKkphim.metas || []);
+      const primaryMetas = filteredKkphim.metas || [];
 
       // Remove duplicate titles from NguonC without suppressing remakes whose
       // release years are clearly different.
