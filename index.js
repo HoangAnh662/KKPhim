@@ -826,15 +826,12 @@ async function extractNguonCEmbed(embed, slug, moviePageUrl = "") {
           playlist = JSON.parse(issue.text)?.playlist || "";
         }
         if (playlist && /^https?:\/\//i.test(playlist)) {
-          const playlistStartedAt = Date.now();
-          const probe = await nguoncHttp2(playlist, { headers: { "referer": embed }, timeout: 10000 });
-          const playlistMs = Date.now() - playlistStartedAt;
-          console.log(`[KKPHIM_PERF] nguonc-embed slug=${slug} shell=${shellMs}ms bootstrap=${bootstrapMs}ms playlist=${playlistMs}ms`);
-          if (probe.text.trimStart().startsWith("#EXTM3U")) {
-            console.log(`NguonC bootstrap ${playlistFormat} resolved playlist for ${slug}`);
-            return { url: playlist, referer: embed, playlistText: probe.text };
-          }
-          console.log(`NguonC bootstrap ${playlistFormat} playlist was not plain HLS`);
+          // Return the HLS master URL directly. Stremio/player selects the
+          // rendition; KKPhim no longer downloads the playlist just to build
+          // separate quality entries.
+          console.log(`[KKPHIM_PERF] nguonc-embed slug=${slug} shell=${shellMs}ms bootstrap=${bootstrapMs}ms playlistProbe=skipped`);
+          console.log(`NguonC bootstrap ${playlistFormat} returned master playlist for ${slug}`);
+          return { url: playlist, referer: embed };
         }
         if (opened?.turnstileEnabled) {
           console.log("NguonC bootstrap requires Turnstile verification");
@@ -983,7 +980,6 @@ async function buildNguonCStreamsUncached(candidate, movie, title, type, episode
       if (!ep) return [];
 
       let url = ep.m3u8 || ep.link_m3u8 || ep.hls || "";
-      let validatedPlaylistText = "";
       const directCandidate = ep.url || ep.link || ep.file || "";
       if (!url && /^https?:\/\//i.test(directCandidate) && /\.(m3u8|mp4)(?:[?#]|$)/i.test(directCandidate)) url = directCandidate;
 
@@ -994,25 +990,21 @@ async function buildNguonCStreamsUncached(candidate, movie, title, type, episode
         if (extracted?.url) {
           url = extracted.url;
           referer = extracted.referer || referer;
-          validatedPlaylistText = extracted.playlistText || "";
         }
       }
 
       const displayName = movie?.name || candidate?.name || title || candidate.slug;
       if (url && /^https?:\/\//i.test(url)) {
-        const qualities = /\.m3u8(?:[?#]|$)/i.test(url)
-          ? await resolveNguoncHlsChoices(url, referer, validatedPlaylistText)
-          : [{ url, label: "Full" }];
-        return qualities.map(quality => ({
+        return [{
           name: displayName,
-          title: `NguonC • ${server.server_name || "Server"}${ep.name && !/^full$/i.test(String(ep.name).trim()) ? ` • ${ep.name}` : ""}${quality.label ? ` • ${quality.label}` : ""}`,
-          url: quality.url,
+          title: `NguonC • ${server.server_name || "Server"}${ep.name && !/^full$/i.test(String(ep.name).trim()) ? ` • ${ep.name}` : ""}`,
+          url,
           behaviorHints: { proxyHeaders: { request: {
             "User-Agent": NGUONC_UA,
             "Referer": referer,
             "Origin": new URL(referer).origin
           } } }
-        }));
+        }];
       }
       if (embed && /^https?:\/\//i.test(embed)) {
         return [{
