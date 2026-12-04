@@ -362,6 +362,7 @@ async function extractNguonCEmbed(embed, slug, moviePageUrl = "") {
       timeout: 10000
     });
     const shellMs = Date.now() - embedStartedAt;
+    console.log(`[KKPHIM_PERF] nguonc-embed slug=${slug} stage=shell ms=${shellMs}`);
     const bootstrapMatch = shell.text.match(/<script[^>]+id=["']stream-bootstrap["'][^>]*>([\s\S]*?)<\/script>/i);
     if (bootstrapMatch) {
       const bootstrapMeta = JSON.parse(bootstrapMatch[1].trim());
@@ -391,6 +392,7 @@ async function extractNguonCEmbed(embed, slug, moviePageUrl = "") {
           timeout: 10000
         });
         const bootstrapMs = Date.now() - bootstrapStartedAt;
+        console.log(`[KKPHIM_PERF] nguonc-embed slug=${slug} format=${playlistFormat} stage=bootstrap ms=${bootstrapMs}`);
         let opened = decryptNguonCBootstrap(JSON.parse(posted.text), apiUrl);
         let playlist = opened?.preissued?.playlist || "";
         if (!playlist && opened?.bootstrap && !opened?.turnstileEnabled) {
@@ -410,7 +412,7 @@ async function extractNguonCEmbed(embed, slug, moviePageUrl = "") {
             timeout: 10000
           });
           const issueMs = Date.now() - issueStartedAt;
-          console.log(`[KKPHIM_PERF] nguonc-embed slug=${slug} shell=${shellMs}ms bootstrap=${bootstrapMs}ms issue=${issueMs}ms`);
+          console.log(`[KKPHIM_PERF] nguonc-embed slug=${slug} format=${playlistFormat} stage=issue ms=${issueMs}`);
           playlist = JSON.parse(issue.text)?.playlist || "";
         }
         if (playlist && /^https?:\/\//i.test(playlist)) {
@@ -641,7 +643,9 @@ async function buildNguonCStreamsUncached(candidate, movie, title, type, episode
         // Probe those as well as conventional .m3u8 links before exposing them to Stremio.
         const isHlsUrl = /\.m3u8(?:[?#]|$)/i.test(url) || extracted?.isHlsBootstrap === true;
         if (isHlsUrl) {
+          const hlsProbeStartedAt = Date.now();
           const probe = await probeNguonCHls(url, referer);
+          console.log(`[KKPHIM_PERF] nguonc-hls slug=${candidate.slug} server=${server.server_name || "Server"} ms=${Date.now() - hlsProbeStartedAt} result=${probe.ok === true ? "ok" : probe.ok === false ? "failed" : "indeterminate"} checked=${probe.checked || probe.reason || "unknown"}`);
           if (probe.definitive && !probe.ok) {
             console.log(`NguonC HLS link rejected for ${candidate.slug}: ${probe.reason}`);
             return [];
