@@ -31,7 +31,7 @@ async function get(path) {
   const cached = cache.get(key);
   if (cached && cached.expiresAt > now) return cached.promise;
   const promise = (async () => {
-    const relayUrl = String(process.env.NGUONC_RELAY_URL || "").replace(/\\/+$/, "");
+    const relayUrl = String(process.env.NGUONC_RELAY_URL || "").replace(/\/+$/, "");
     const relayKey = process.env.NGUONC_RELAY_KEY || "";
 
     // Use the Singapore relay first in production. The Virginia Render
