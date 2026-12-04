@@ -239,7 +239,16 @@ async function nguoncGet(path, timeout = 6000) {
         return response.data;
       } catch (error) {
         lastError = error;
-        console.log(`NguonC API ${base + path} failed: ${error.response?.status || error.code || error.message}`);
+        const response = error.response;
+        const diagnosticHeaders = {};
+        for (const key of ["server", "cf-ray", "cf-mitigated", "content-type", "retry-after", "via"]) {
+          const value = response?.headers?.[key];
+          if (value !== undefined) diagnosticHeaders[key] = String(value).slice(0, 200);
+        }
+        const diagnosticBody = typeof response?.data === "string"
+          ? response.data.slice(0, 600)
+          : response?.data ? JSON.stringify(response.data).slice(0, 600) : "";
+        console.log(`NguonC API diagnostic ${base + path}: status=${response?.status || error.code || error.message} headers=${JSON.stringify(diagnosticHeaders)} body=${JSON.stringify(diagnosticBody)}`);
       }
     }
     throw lastError || new Error("NguonC API unavailable");
