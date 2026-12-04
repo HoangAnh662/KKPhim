@@ -30,7 +30,34 @@ async function get(path) {
   const now = Date.now();
   const cached = cache.get(key);
   if (cached && cached.expiresAt > now) return cached.promise;
+
   const promise = (async () => {
+    const relayUrl = String(process.env.NGUONC_RELAY_URL || "").replace(/\\/+$/, "");
+    const relayKey = process.env.NGUONC_RELAY_KEY || "";
+
+    // Use the Singapore relay first in production. The Virginia Render
+    // instance can be challenged by Cloudflare when calling NguonC directly.
+    if (relayUrl && relayKey) {
+      try {
+        const response = await axios.get(relayUrl + "/proxy", {
+          params: { path },
+          timeout: 6500,
+          headers: {
+            "X-Relay-Key": relayKey,
+            "Accept": "application/json,text/plain,*/*"
+          }
+        });
+        console.log("NguonC catalog relay Singapore OK:", path);
+        return response.data;
+      } catch (error) {
+        console.log(
+          "NguonC catalog relay failed (" +
+          (error.response?.status || error.code || error.message) +
+          "); trying direct API fallback"
+        );
+      }
+    }
+
     let lastError;
     for (const base of APIS) {
       try {
@@ -52,6 +79,7 @@ async function get(path) {
     if (cache.get(key)?.promise === promise) cache.delete(key);
     throw error;
   });
+
   cache.set(key, { promise, expiresAt: now + 45_000 });
   if (cache.size > 300) {
     for (const [cacheKey, entry] of cache) {
@@ -61,6 +89,7 @@ async function get(path) {
   }
   return promise;
 }
+
 function titleScore(item, query) {
   const wanted = normalizeText(query);
   const wantedTokens = wanted.split(" ").filter(Boolean);
@@ -91,11 +120,33 @@ function titleScore(item, query) {
   }
   return best;
 }
+function searchVariants(query) {
+  const normalized = normalizeText(query);
+  const variants = [String(query || "").trim(), normalized].filter(Boolean);
+
+  // Support the common Vietnamese and English names used for the two
+  // Journey to the West: Conquering the Demons films.
+  if (/tay du ky moi tinh ngoai truyen|journey to the west conquering the demons/.test(normalized)) {
+    variants.push("Journey to the West: Conquering the Demons");
+    variants.push("Journey to the West Conquering the Demons");
+    if (/\\b2\\b|phan 2|part 2|demons strike back/.test(normalized)) {
+      variants.push("Journey to the West: The Demons Strike Back");
+      variants.push("Tây Du Ký: Mối Tình Ngoại Truyện 2");
+    }
+  }
+
+  if (/dai thoai tay du|chinese odyssey|nguyet quang bao hap/.test(normalized)) {
+    variants.push("Tây Du Ký 2 Đại Thoại Tây Du");
+    variants.push("Tây Du Ký Đại Thoại Tây Du");
+    variants.push("A Chinese Odyssey");
+  }
+
+  return [...new Set(variants.map(value => value.trim()).filter(Boolean))];
+}
 async function searchNguonCCatalog({ search, type }) {
   const query = String(search || "").trim();
   if (!query) return [];
-  const normalized = normalizeText(query);
-  const queries = [...new Set([query, normalized].filter(Boolean))];
+  const queries = searchVariants(query);
   const results = await Promise.allSettled(queries.map(async keyword => ({
     keyword,
     payload: await get("/films/search?keyword=" + encodeURIComponent(keyword) + "&page=1")
@@ -109,7 +160,7 @@ async function searchNguonCCatalog({ search, type }) {
     const items = extractItems(result.value.payload);
     for (const item of items) {
       if (!item?.slug || itemType(item, type) !== type) continue;
-      const score = titleScore(item, query);
+      const score = Math.max(...queries.map(keyword => titleScore(item, keyword)));
       if (score < 0.35) continue;
       const previous = bySlug.get(String(item.slug));
       if (!previous || score > previous._score) bySlug.set(String(item.slug), { ...item, _score: score });
