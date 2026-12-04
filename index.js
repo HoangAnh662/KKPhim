@@ -1716,30 +1716,31 @@ app.listen(port, () => {
       ];
       for (const testCase of cases) {
         const startedAt = Date.now();
-        const [kkphim, nguonc] = await Promise.allSettled([
-          axios.get(`${API}/v1/api/tim-kiem`, {
-            params: { keyword: testCase.search, page: 1 }, timeout: 8000
-          }),
-          typeof searchNguonCCatalog === "function"
-            ? searchNguonCCatalog(testCase)
-            : Promise.resolve([])
-        ]);
-        const kkItems = kkphim.status === "fulfilled"
-          ? (kkphim.value.data?.data?.items || kkphim.value.data?.items || [])
-          : [];
-        const nguonItems = nguonc.status === "fulfilled" ? nguonc.value : [];
-        console.log(`[SMOKE_SEARCH] query="${testCase.search}" type=${testCase.type} kkphim=${kkItems.length} nguonc=${nguonItems.length} elapsed=${Date.now() - startedAt}ms nguoncError=${nguonc.status === "rejected" ? (nguonc.reason?.message || nguonc.reason) : "none"}`);
-        for (const candidate of nguonItems.slice(0, 2)) {
-          try {
-            const movie = await getNguonCDetail(candidate.id.slice("nguonc:".length));
-            const streams = await buildNguonCStreams(
-              { slug: candidate.id.slice("nguonc:".length), name: candidate.name },
-              movie, candidate.name, testCase.type, 0
-            );
-            console.log(`[SMOKE_PLAYBACK] query="${testCase.search}" candidate="${candidate.name}" detail="${movie?.name || movie?.title || "missing"}" servers=${Array.isArray(movie?.episodes) ? movie.episodes.length : 0} streams=${streams.length}`);
-          } catch (error) {
-            console.log(`[SMOKE_PLAYBACK] query="${testCase.search}" candidate="${candidate.name}" error="${error.message}"`);
+        try {
+          const catalogUrl = `http://127.0.0.1:${port}/catalog/${testCase.type}/kkphim-${testCase.type}/search=${encodeURIComponent(testCase.search)}.json`;
+          const catalogResponse = await axios.get(catalogUrl, { timeout: 25000 });
+          const metas = Array.isArray(catalogResponse.data?.metas) ? catalogResponse.data.metas : [];
+          const kkCount = metas.filter(meta => String(meta.id || "").startsWith("kkphim:")).length;
+          const nguonMetas = metas.filter(meta => String(meta.id || "").startsWith("nguonc:"));
+          console.log(`[SMOKE_CATALOG] query="${testCase.search}" type=${testCase.type} total=${metas.length} kkphim=${kkCount} nguonc=${nguonMetas.length} elapsed=${Date.now() - startedAt}ms`);
+          const candidate = nguonMetas[0];
+          if (!candidate) {
+            console.log(`[SMOKE_META_STREAM] query="${testCase.search}" result=no_nguonc_candidate`);
+            continue;
           }
+          const encodedId = encodeURIComponent(candidate.id);
+          const metaResponse = await axios.get(
+            `http://127.0.0.1:${port}/meta/${testCase.type}/${encodedId}.json`,
+            { timeout: 12000 }
+          );
+          const streamResponse = await axios.get(
+            `http://127.0.0.1:${port}/stream/${testCase.type}/${encodedId}.json`,
+            { timeout: 20000 }
+          );
+          const streams = Array.isArray(streamResponse.data?.streams) ? streamResponse.data.streams : [];
+          console.log(`[SMOKE_META_STREAM] query="${testCase.search}" id="${candidate.id}" meta=${metaResponse.data?.meta?.name || "missing"} streams=${streams.length} elapsed=${Date.now() - startedAt}ms`);
+        } catch (error) {
+          console.log(`[SMOKE_INTEGRATION_ERROR] query="${testCase.search}" error="${error.response?.status || ""} ${error.message}"`);
         }
       }
     }, 4000);
