@@ -681,6 +681,31 @@ async function resolveNguonCFallback(movie, type, episodeIndex) {
   }
 }
 
+async function resolveNguonCFallbackFromId(id, type, episodeIndex) {
+  try {
+    let title = "";
+    let originalTitle = "";
+    let year = "";
+    if (String(id).startsWith("tt")) {
+      const imdbId = String(id).split(":")[0];
+      const canonical = await getCanonicalImdbMetadata(imdbId, type);
+      title = canonical?.title || "";
+      year = canonical?.year || "";
+    } else if (String(id).startsWith("kkphim:")) {
+      const slug = String(id).slice("kkphim:".length).split(":")[0];
+      const yearMatch = slug.match(/(?:^|-)((?:19|20)\\d{2})(?:-|$)/);
+      year = yearMatch?.[1] || "";
+      title = slug.replace(/(?:^|-) (?:19|20)\\d{2}(?=-|$)/g, " ").replace(/-/g, " ").trim();
+      if (!year) return [];
+    }
+    if (!title) return [];
+    return await resolveNguonCStreams(title, year, type, episodeIndex, originalTitle);
+  } catch (error) {
+    console.log("NguonC ID fallback error:", error.message);
+    return [];
+  }
+}
+
 async function resolveStreamUncached({ type, id }) {
   try {
     let response;
@@ -720,7 +745,7 @@ async function resolveStreamUncached({ type, id }) {
           { timeout: 8000 }
         );
       } catch (error) {
-        if (error.response?.status === 404) return { streams: [] };
+        if (error.response?.status === 404) return { streams: await resolveNguonCFallbackFromId(id, type, episodeIndex) };
         throw error;
       }
       if (!response.data?.status || !response.data?.episodes?.length) {
@@ -759,7 +784,7 @@ async function resolveStreamUncached({ type, id }) {
         }
         if (!response) {
           console.log(`No KKPhim match for IMDb: ${imdbId}`);
-          return { streams: [] };
+          return { streams: await resolveNguonCFallbackFromId(id, type, episodeIndex) };
         }
       }
 
@@ -770,10 +795,10 @@ async function resolveStreamUncached({ type, id }) {
         response = await resolveImdbFallback(imdbId, type);
         if (!isMatchingImdbMovie(response, imdbId, canonical)) {
           console.log(`No verified KKPhim movie match for IMDb: ${imdbId}`);
-          return { streams: [] };
+          return { streams: await resolveNguonCFallbackFromId(id, type, episodeIndex) };
         }
       }
-      if (!response) return { streams: [] };
+      if (!response) return { streams: await resolveNguonCFallbackFromId(id, type, episodeIndex) };
     }
 
     else {
@@ -880,7 +905,8 @@ return { streams };
       error.message
     );
 
-    return { streams: [] };
+    const nguoncStreams = await resolveNguonCFallbackFromId(id, type, episodeIndex);
+    return { streams: nguoncStreams };
   }
 }
 
