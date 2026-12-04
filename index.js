@@ -1722,7 +1722,27 @@ app.listen(port, () => {
           const metas = Array.isArray(catalogResponse.data?.metas) ? catalogResponse.data.metas : [];
           const kkCount = metas.filter(meta => String(meta.id || "").startsWith("kkphim:")).length;
           const nguonMetas = metas.filter(meta => String(meta.id || "").startsWith("nguonc:"));
-          console.log(`[SMOKE_CATALOG] query="${testCase.search}" type=${testCase.type} total=${metas.length} kkphim=${kkCount} nguonc=${nguonMetas.length} elapsed=${Date.now() - startedAt}ms`);
+          const normalized = value => normalizeText(value || "");
+          const duplicateCount = nguonMetas.filter(meta => metas.some(primary =>
+            String(primary.id || "").startsWith("kkphim:") &&
+            normalized(primary.name) === normalized(meta.name) &&
+            (!primary.releaseInfo || !meta.releaseInfo ||
+              Math.abs(Number(primary.releaseInfo) - Number(meta.releaseInfo)) <= 1)
+          )).length;
+          console.log(`[SMOKE_CATALOG] query="${testCase.search}" type=${testCase.type} total=${metas.length} kkphim=${kkCount} nguonc=${nguonMetas.length} duplicateTitles=${duplicateCount} elapsed=${Date.now() - startedAt}ms`);
+          const primary = metas.find(meta => String(meta.id || "").startsWith("kkphim:"));
+          if (primary) {
+            try {
+              const primaryStream = await axios.get(
+                `http://127.0.0.1:${port}/stream/${testCase.type}/${encodeURIComponent(primary.id)}.json`,
+                { timeout: 20000 }
+              );
+              const primaryStreams = Array.isArray(primaryStream.data?.streams) ? primaryStream.data.streams : [];
+              console.log(`[SMOKE_KKPHIM_STREAM] query="${testCase.search}" id="${primary.id}" streams=${primaryStreams.length} firstTitle="${primaryStreams[0]?.title || "none"}"`);
+            } catch (error) {
+              console.log(`[SMOKE_KKPHIM_STREAM] query="${testCase.search}" error="${error.response?.status || ""} ${error.message}"`);
+            }
+          }
           const candidate = nguonMetas[0];
           if (!candidate) {
             console.log(`[SMOKE_META_STREAM] query="${testCase.search}" result=no_nguonc_candidate`);
