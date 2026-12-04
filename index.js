@@ -111,7 +111,7 @@ catalogs: [
   }
 ],
 
-  idPrefixes: ["kkphim:", "tt", "tmdb:"]
+  idPrefixes: ["kkphim:", "nguonc:", "tt", "tmdb:"]
 };
 
 function normalizeImage(url) {
