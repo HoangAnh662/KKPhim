@@ -229,20 +229,51 @@ async function getCanonicalImdbMetadata(imdbId, type) {
   }
 }
 
+const IMDB_MOVIE_ALIASES = {
+  // A Chinese Odyssey Part Two: Cinderella (1995), IMDb tt0114996.
+  // KKPhim commonly stores this title under its Vietnamese localized name.
+  tt0114996: {
+    year: 1995,
+    titles: [
+      "Đại Thoại Tây Du Phần II: Tiên Lý Kỳ Duyên",
+      "Đại Thoại Tây Du 2: Tiên Lý Kỳ Duyên",
+      "Tây Du Ký 2: Tiên Lý Kỳ Duyên",
+      "A Chinese Odyssey Part Two: Cinderella",
+      "A Chinese Odyssey Part Two - Cinderella",
+      "Sai yau gei: Sin leui kei yun",
+      "西遊記大結局之仙履奇緣",
+      "大话西游之大圣娶亲"
+    ]
+  }
+};
+
 function isMatchingImdbMovie(response, imdbId, canonical) {
   const movie = response?.data?.movie;
   if (!movie) return false;
   const imdbValues = [movie.imdb_id, movie.imdb, movie.imdbId, movie.tmdb?.imdb_id, movie.tmdb?.imdb]
     .filter(Boolean).map(String);
-  const explicitImdb = imdbValues.find(value => /tt\d+/i.test(value));
-  if (explicitImdb && explicitImdb.match(/tt\d+/i)?.[0].toLowerCase() !== imdbId.toLowerCase()) return false;
+  const explicitImdb = imdbValues.find(value => /tt\\d+/i.test(value));
+  if (explicitImdb && explicitImdb.match(/tt\\d+/i)?.[0].toLowerCase() !== imdbId.toLowerCase()) return false;
 
   const candidateTmdb = String(movie.tmdb?.id || movie.tmdb_id || movie.tmdbId || "");
   if (canonical?.tmdbId && candidateTmdb === String(canonical.tmdbId)) return true;
 
-  // Some KKPhim records carry stale or mismatched TMDB IDs even when the
-  // localized/original title and release year identify the exact IMDb title.
-  // An explicit conflicting IMDb ID remains a hard rejection above.
+  const knownAlias = IMDB_MOVIE_ALIASES[imdbId.toLowerCase()];
+  if (knownAlias) {
+    const actualYear = Number(movie.year || 0);
+    const yearMatchesKnown = !actualYear || actualYear === knownAlias.year;
+    const acceptedTitles = new Set(knownAlias.titles.map(normalizeText));
+    const nameMatchesKnown = [movie.name, movie.origin_name]
+      .filter(Boolean)
+      .some(name => acceptedTitles.has(normalizeText(name)));
+    if (nameMatchesKnown && yearMatchesKnown) {
+      console.log(`KKPhim known IMDb alias verified: ${imdbId} -> ${movie.name || movie.origin_name} (${actualYear || "year unknown"})`);
+      return true;
+    }
+  }
+
+  // Some KKPhim records carry stale TMDB IDs. A canonical title and year
+  // can still verify the film, but an explicit conflicting IMDb ID is rejected above.
   if (canonical?.title) {
     const wanted = normalizeText(canonical.title);
     const names = [movie.name, movie.origin_name].filter(Boolean);
