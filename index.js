@@ -6,9 +6,13 @@ let nguoncModule = {};
 let searchNguonCCatalog = null;
 try {
   nguoncModule = require("./nguonc");
+} catch (error) {
+  console.error("NguonC stream module disabled; KKPhim continues without it:", error.message);
+}
+try {
   searchNguonCCatalog = require("./nguonc/catalog").searchNguonCCatalog;
 } catch (error) {
-  console.error("NguonC module disabled; KKPhim continues without it:", error.message);
+  console.error("NguonC catalog search disabled; other NguonC features remain available:", error.message);
 }
 const {
   resolveNguonCStreams, syncNguonCCatalogIndex, refreshNguonCIndexHead,
