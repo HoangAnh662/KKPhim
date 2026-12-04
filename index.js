@@ -693,9 +693,9 @@ async function resolveNguonCFallbackFromId(id, type, episodeIndex) {
       year = canonical?.year || "";
     } else if (String(id).startsWith("kkphim:")) {
       const slug = String(id).slice("kkphim:".length).split(":")[0];
-      const yearMatch = slug.match(/(?:^|-)((?:19|20)\\d{2})(?:-|$)/);
+      const yearMatch = slug.match(/(?:^|-)((?:19|20)\d{2})(?:-|$)/);
       year = yearMatch?.[1] || "";
-      title = slug.replace(/(?:^|-) (?:19|20)\\d{2}(?=-|$)/g, " ").replace(/-/g, " ").trim();
+      title = slug.replace(/(?:^|-)(?:19|20)\d{2}(?=-|$)/g, "").replace(/-/g, " ").trim();
       if (!year) return [];
     }
     if (!title) return [];
