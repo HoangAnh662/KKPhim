@@ -245,7 +245,7 @@ async function resolveImdbFallback(imdbId, type) {
     try {
       const byTmdb = await axios.get(
         `${API}/tmdb/${type === "series" ? "tv" : "movie"}/${tmdbId}`,
-        { timeout: 8000 }
+        { timeout: 8000, noCache: true }
       );
       if (byTmdb.data?.status && byTmdb.data?.episodes?.length) {
         console.log(`KKPhim TMDB match: ${imdbId} -> ${tmdbId}`);
@@ -275,7 +275,7 @@ async function resolveImdbFallback(imdbId, type) {
       for (const candidate of candidates.slice(0, 3)) {
         const detail = await axios.get(
           `${API}/phim/${encodeURIComponent(candidate.slug)}`,
-          { timeout: 8000 }
+          { timeout: 8000, noCache: true }
         );
         if (detail.data?.episodes?.length &&
             yearMatches(detail.data?.movie?.year, year) &&
@@ -349,7 +349,7 @@ async function resolveImdbFallback(imdbId, type) {
       if (aliasCandidate?.slug) {
         const detail = await axios.get(
           `${API}/phim/${encodeURIComponent(aliasCandidate.slug)}`,
-          { timeout: 8000 }
+          { timeout: 8000, noCache: true }
         );
         console.log(
           `KKPhim Wikidata fallback: ${imdbId} -> ${aliasCandidate.slug} via "${alias}"`
@@ -404,7 +404,7 @@ async function resolveKnownSeriesSeason(imdbId, season) {
       for (const item of matches.slice(0, 3)) {
         const detail = await axios.get(
           `${API}/phim/${encodeURIComponent(item.slug)}`,
-          { timeout: 6000 }
+          { timeout: 6000, noCache: true }
         );
         if (extractSeason(detail.data?.movie) === season &&
             Array.isArray(detail.data?.episodes) &&
@@ -439,7 +439,7 @@ async function resolveMatchingSeason(sourceMovie, season) {
         item.slug
       );
       for (const item of matches.slice(0, 3)) {
-        const detail = await axios.get(`${API}/phim/${encodeURIComponent(item.slug)}`, { timeout: 6000 });
+        const detail = await axios.get(`${API}/phim/${encodeURIComponent(item.slug)}`, { timeout: 6000, noCache: true });
         if (extractSeason(detail.data?.movie) === season &&
             Array.isArray(detail.data?.episodes) && detail.data.episodes.length) {
           return detail;
