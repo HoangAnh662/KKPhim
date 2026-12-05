@@ -1,7 +1,7 @@
 const filterSearchResult = require("./search-type-filter");
 const { addonBuilder, getRouter } = require("stremio-addon-sdk");
 const express = require("express");
-const axios = require("axios");
+const axios = require("./phimapi-client");
 const API = "https://phimapi.com";
 const GENRES = {
   "hanh-dong": "Hành động",
