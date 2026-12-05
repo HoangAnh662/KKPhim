@@ -5,6 +5,8 @@
 const axios = require("./phimapi-client");
 
 const API = "https://phimapi.com";
+const TYPE_CACHE_TTL = 15 * 60 * 1000;
+const typeCache = new Map();
 
 function actualType(movie, episodes = []) {
   const raw = String(movie?.type || movie?.category || "").toLowerCase();
@@ -45,6 +47,12 @@ module.exports = async function filterSearchResult(args, result) {
         // Never drop a search result just because its slug/type cannot be verified.
         if (!slug) return fallback;
 
+        const cachedType = typeCache.get(slug);
+        if (cachedType && cachedType.expiresAt > Date.now()) {
+          return cachedType.type === args.type ? { ...meta, type: cachedType.type } : null;
+        }
+        if (cachedType) typeCache.delete(slug);
+
         try {
           const detail = await axios.get(`${API}/phim/${encodeURIComponent(slug)}`, {
             timeout: 6000
@@ -54,6 +62,13 @@ module.exports = async function filterSearchResult(args, result) {
 
           // If KKPhim clearly identifies the type, show it only in the correct row.
           if (type) {
+            typeCache.set(slug, { type, expiresAt: Date.now() + TYPE_CACHE_TTL });
+            if (typeCache.size > 1500) {
+              for (const [key, value] of typeCache) {
+                if (value.expiresAt <= Date.now()) typeCache.delete(key);
+                if (typeCache.size <= 1200) break;
+              }
+            }
             if (type !== args.type) return null;
             return { ...meta, type };
           }
