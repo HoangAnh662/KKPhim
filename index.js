@@ -680,7 +680,8 @@ async function resolveStreamUncached({ type, id }) {
           : 0;
 
       response = await axios.get(
-        `${API}/phim/${slug}`
+        `${API}/phim/${slug}`,
+        { noCache: true }
       );
     }
 
@@ -698,7 +699,7 @@ async function resolveStreamUncached({ type, id }) {
       try {
         response = await axios.get(
           `${API}/tmdb/${type === "series" ? "tv" : "movie"}/${tmdbId}`,
-          { timeout: 8000 }
+          { timeout: 8000, noCache: true }
         );
       } catch (error) {
         if (error.response?.status === 404) return { streams: [] };
@@ -730,7 +731,7 @@ async function resolveStreamUncached({ type, id }) {
       try {
         response = await axios.get(
           `${API}/imdb/title/${encodeURIComponent(imdbId)}`,
-          { params: { type: type === "series" ? "tv" : "movie" }, timeout: 8000 }
+          { params: { type: type === "series" ? "tv" : "movie" }, timeout: 8000, noCache: true }
         );
       } catch (directError) {
         if (directError.response?.status !== 404) throw directError;
