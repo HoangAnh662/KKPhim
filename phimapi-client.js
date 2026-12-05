@@ -48,13 +48,12 @@ async function acquire() {
     return;
   }
   await new Promise(resolve => waitQueue.push(resolve));
-  active++;
 }
 
 function release() {
-  active = Math.max(0, active - 1);
   const next = waitQueue.shift();
   if (next) next();
+  else active = Math.max(0, active - 1);
 }
 
 async function withLimit(task) {
@@ -96,6 +95,8 @@ async function fetchWithRetry(url, config) {
 
 async function get(url, config = {}) {
   if (!isPhimApi(url)) return axios.get(url, config);
+  const { noCache, ...requestConfig } = config;
+  if (noCache) return fetchWithRetry(url, requestConfig);
 
   const ttl = cacheTtl(url);
   const key = String(url) + "?" + stableParams(config.params);
@@ -109,7 +110,7 @@ async function get(url, config = {}) {
   if (cached) cache.delete(key);
   if (pending.has(key)) return pending.get(key);
 
-  const request = fetchWithRetry(url, config)
+  const request = fetchWithRetry(url, requestConfig)
     .then(response => {
       if (ttl > 0 && response?.status >= 200 && response.status < 300) {
         cache.set(key, { response, expiresAt: Date.now() + ttl });
