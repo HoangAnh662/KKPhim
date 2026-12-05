@@ -2,7 +2,7 @@
 // Loaded before index.js so search results are verified against KKPhim detail data.
 // Known types are kept only in the correct catalog. Unknown/failed checks are kept
 // using the result type when detail verification is unavailable.
-const axios = require("axios");
+const axios = require("./phimapi-client");
 
 const API = "https://phimapi.com";
 
