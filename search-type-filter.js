@@ -7,6 +7,8 @@ const axios = require("./phimapi-client");
 const API = "https://phimapi.com";
 const TYPE_CACHE_TTL = 15 * 60 * 1000;
 const typeCache = new Map();
+const TYPE_CACHE_TTL = 15 * 60 * 1000;
+const typeCache = new Map();
 
 function actualType(movie, episodes = []) {
   const raw = String(movie?.type || movie?.category || "").toLowerCase();
@@ -46,6 +48,12 @@ module.exports = async function filterSearchResult(args, result) {
 
         // Never drop a search result just because its slug/type cannot be verified.
         if (!slug) return fallback;
+
+        const cachedType = typeCache.get(slug);
+        if (cachedType && cachedType.expiresAt > Date.now()) {
+          return cachedType.type === args.type ? { ...meta, type: cachedType.type } : null;
+        }
+        if (cachedType) typeCache.delete(slug);
 
         const cachedType = typeCache.get(slug);
         if (cachedType && cachedType.expiresAt > Date.now()) {
