@@ -663,6 +663,7 @@ builder.defineMetaHandler(async ({ type, id }) => {
 // =========================
 
 async function resolveStreamUncached({ type, id }) {
+  let diagnosticPhase = "initialize";
   try {
     let response;
     let episodeIndex = 0;
@@ -679,8 +680,9 @@ async function resolveStreamUncached({ type, id }) {
           ? Number(parts[2])
           : 0;
 
+      diagnosticPhase = "kkphim_slug_detail";
       response = await axios.get(
-        `${API}/phim/${slug}`,
+        `${API}/phim/${encodeURIComponent(slug)}`,
         { noCache: true }
       );
     }
@@ -697,6 +699,7 @@ async function resolveStreamUncached({ type, id }) {
         episodeIndex = Number(episode) - 1;
       }
       try {
+        diagnosticPhase = "tmdb_lookup";
         response = await axios.get(
           `${API}/tmdb/${type === "series" ? "tv" : "movie"}/${tmdbId}`,
           { timeout: 8000, noCache: true }
@@ -727,16 +730,20 @@ async function resolveStreamUncached({ type, id }) {
         if (!isNaN(episodeNumber) && episodeNumber > 0) episodeIndex = episodeNumber - 1;
       }
 
+      diagnosticPhase = "cinemeta_metadata";
       const canonical = type === "movie" ? await getCanonicalImdbMetadata(imdbId, type) : null;
       try {
+        diagnosticPhase = "imdb_direct_lookup";
         response = await axios.get(
           `${API}/imdb/title/${encodeURIComponent(imdbId)}`,
           { params: { type: type === "series" ? "tv" : "movie" }, timeout: 8000, noCache: true }
         );
       } catch (directError) {
         if (directError.response?.status !== 404) throw directError;
+        diagnosticPhase = "imdb_fallback";
         response = await resolveImdbFallback(imdbId, type);
         if (!response && type === "series") {
+          diagnosticPhase = "known_series_season_fallback";
           response = await resolveKnownSeriesSeason(imdbId, Number(parts[1]));
         }
         if (!response) {
@@ -749,6 +756,7 @@ async function resolveStreamUncached({ type, id }) {
       // Verify identity before using any of its streams.
       if (type === "movie" && response && !isMatchingImdbMovie(response, imdbId, canonical)) {
         console.log(`KKPhim IMDb mismatch: ${imdbId} -> ${response.data?.movie?.name || "unknown"}; retrying fallback`);
+        diagnosticPhase = "imdb_identity_retry_fallback";
         response = await resolveImdbFallback(imdbId, type);
         if (!isMatchingImdbMovie(response, imdbId, canonical)) {
           console.log(`No verified KKPhim movie match for IMDb: ${imdbId}`);
@@ -774,6 +782,7 @@ async function resolveStreamUncached({ type, id }) {
         return { streams: [] };
       }
       if (!response.data?.episodes?.length) {
+        diagnosticPhase = "series_alias_season_fallback";
         const aliasMatch = await resolveKnownSeriesSeason(parts[0], requestedSeason);
         if (aliasMatch) response = aliasMatch;
       }
@@ -785,9 +794,11 @@ async function resolveStreamUncached({ type, id }) {
       );
       if (seasonMatch && Number(seasonMatch[1]) !== requestedSeason) {
         console.log(`KKPhim season mismatch: ${id} -> ${movie.name}`);
+        diagnosticPhase = "series_matching_season";
         const matching = await resolveMatchingSeason(movie, requestedSeason);
         if (!matching) {
-          const aliasMatch = await resolveKnownSeriesSeason(parts[0], requestedSeason);
+          diagnosticPhase = "series_alias_season_fallback";
+        const aliasMatch = await resolveKnownSeriesSeason(parts[0], requestedSeason);
           if (!aliasMatch) return { streams: [] };
           response = aliasMatch;
         } else {
@@ -848,12 +859,19 @@ if (/4K|2160/i.test(qualityRaw)) {
 return { streams };
 
   } catch (error) {
-    console.error(
-      "Stream error:",
-      error.response?.status || "",
-      error.message
-    );
-
+    const requestConfig = error.response?.config || error.config || {};
+    const diagnostic = {
+      type,
+      id,
+      phase: diagnosticPhase,
+      status: error.response?.status || null,
+      method: requestConfig.method || null,
+      url: requestConfig.url || "",
+      params: requestConfig.params || undefined,
+      message: error.message
+    };
+    console.error("[STREAM_DIAG]", JSON.stringify(diagnostic));
+    console.error("Stream error:", error.response?.status || "", error.message);
     return { streams: [] };
   }
 }
