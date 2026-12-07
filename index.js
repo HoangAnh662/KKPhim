@@ -396,8 +396,9 @@ const builder = new addonBuilder(manifest);
 
 builder.defineCatalogHandler(async ({
   type, id, extra }) => {
+  const catalogStartedAt = Date.now();
+  const search = extra?.search?.trim();
   try {
-    const search = extra?.search?.trim();
 // =====================
 // CATALOG THỂ LOẠI
 // =====================
@@ -457,6 +458,14 @@ if (id?.startsWith("genre-")) {
         description: movie.origin_name || ""
       }));
 
+      console.log("[SEARCH_DIAG]", JSON.stringify({
+        keyword: search,
+        type,
+        resultCount: metas.length,
+        durationMs: Date.now() - catalogStartedAt,
+        status: "ok"
+      }));
+
       return filterSearchResult({ type, extra }, { metas });
     }
 
@@ -500,6 +509,15 @@ const metas = uniqueItems.map(movie => ({
     return { metas };
 
   } catch (error) {
+    if (search) {
+      console.error("[SEARCH_DIAG]", JSON.stringify({
+        keyword: search,
+        type,
+        durationMs: Date.now() - catalogStartedAt,
+        status: "error",
+        message: error.message
+      }));
+    }
     console.error("Catalog error:", error.message);
     return { metas: [] };
   }
@@ -823,6 +841,9 @@ builder.defineStreamHandler(async ({ type, id }) => {
 
   if (cached && cached.expiresAt > now) {
     console.log(`Stream cache hit: ${type} ${id}`);
+    console.log("[STREAM_RESULT]", JSON.stringify({
+      type, id, streamCount: cached.streams.length, durationMs: 0, cache: "hit", status: "ok"
+    }));
     return { streams: cached.streams };
   }
   if (cached) resolvedStreamCache.delete(key);
@@ -833,6 +854,14 @@ builder.defineStreamHandler(async ({ type, id }) => {
   const request = resolveStreamUncached({ type, id })
     .then(result => {
       const streams = Array.isArray(result?.streams) ? result.streams : [];
+      console.log("[STREAM_RESULT]", JSON.stringify({
+        type,
+        id,
+        streamCount: streams.length,
+        durationMs: Date.now() - now,
+        cache: "miss",
+        status: streams.length ? "ok" : "no_stream"
+      }));
       if (streams.length) {
         resolvedStreamCache.set(key, {
           streams,
