@@ -108,7 +108,7 @@ const GENRES = {
 };
 const manifest = {
   id: "org.kkphim.stremio",
-  version: "1.2.7",
+  version: "1.2.6",
   name: "KKPhim",
   description: "Kho phim KKPhim – Phim Lẻ, Phim Bộ, Thuyết Minh và Vietsub.",
 logo: "https://raw.githubusercontent.com/HoangAnh662/KKPhim/main/logo.png",
@@ -1577,46 +1577,13 @@ const uniqueItems = Array.from(
   ).values()
 );
 
-const kkphimMetas = uniqueItems.map(movie => ({
+const metas = uniqueItems.map(movie => ({
   id: `kkphim:${movie.slug}`,
   type,
   name: movie.name,
   poster: normalizeImage(movie.poster_url),
   description: movie.origin_name || ""
 }));
-
-// Mix a small number of fresh NguonC titles into the SAME default catalog
-// row, so clients see them beside KKPhim without opening a separate catalog.
-// Keep KKPhim as the majority and avoid obvious same-title/year duplicates.
-const nguoncItemsForType = [...nguoncCatalogIndex.values()]
-  .filter(item => (nguoncKnownType(item) || "movie") === type)
-  .sort((a, b) => {
-    const at = Date.parse(a.updated_at || a.modified || a.created_at || 0) || 0;
-    const bt = Date.parse(b.updated_at || b.modified || b.created_at || 0) || 0;
-    return bt - at;
-  });
-const mixedNguoncMetas = [];
-for (const item of nguoncItemsForType) {
-  const name = item.name || item.title || item.original_name || item.slug;
-  const duplicate = kkphimMetas.some(meta =>
-    nguoncTitleScore(item, [meta.name, meta.description].filter(Boolean)) >= 0.88 &&
-    (!item.year || !meta.description || String(meta.description).includes(String(item.year)))
-  );
-  if (duplicate) continue;
-  mixedNguoncMetas.push({
-    id: `nguonc:${item.slug}`,
-    type,
-    name,
-    poster: normalizeImage(item.poster_url || item.thumb_url || item.thumb || item.poster),
-    description: [item.original_name, item.year, "NguonC"].filter(Boolean).join(" • ")
-  });
-  if (mixedNguoncMetas.length >= 8) break;
-}
-const metas = [
-  ...kkphimMetas.slice(0, 16),
-  ...mixedNguoncMetas,
-  ...kkphimMetas.slice(16)
-].slice(0, 24);
 
 return { metas: filterKnownMissingKkphimMetas(metas) };
 
