@@ -2557,8 +2557,8 @@ app.get("/nguonc-index-status", (req, res) => {
 });
 
 // Các route catalog / meta / stream hiện tại
-// Route cho addon đã cấu hình
 app.use("/nguonc-only", getRouter(nguoncOnlyBuilder.getInterface()));
+// Route cho addon đã cấu hình
 app.use("/config/:genres", (req, res, next) => {
   getRouter(builder.getInterface())(req, res, next);
 });
