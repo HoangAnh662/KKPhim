@@ -302,6 +302,12 @@ function extractSeason(movie) {
   return match ? Number(match[1]) : null;
 }
 
+function extractEpisodeNumber(value, fallback) {
+  const label = String(value || "");
+  const match = label.match(/^\s*(?:(?:tập|tap|episode|ep)\s*)?0*(\d+)(?:\s*[-–—]\s*0*\d+)?\s*$/i);
+  return match ? Number(match[1]) : fallback;
+}
+
 function baseSeriesTitle(value) {
   return normalizeText(String(value || "")
     .replace(/\s*[\(\[]?\s*(?:phần|phan|season|ss)\s*[-_. ]*\d{1,2}\s*[\)\]]?/gi, " "));
@@ -558,13 +564,15 @@ builder.defineMetaHandler(async ({ type, id }) => {
           return count > bestCount ? server : best;
         }, servers[0]);
 
+        const seasonNumber = extractSeason(movie) || 1;
+
         (bestServer.server_data || []).forEach((ep, index) => {
           episodes.push({
             id: `${id}:${index}`,
             title: ep.name || `Tập ${index + 1}`,
             thumbnail: meta.background || meta.poster,
-            season: 1,
-            episode: index + 1
+            season: seasonNumber,
+            episode: extractEpisodeNumber(ep.name, index + 1)
           });
         });
 
