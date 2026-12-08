@@ -1008,7 +1008,7 @@ async function buildNguonCStreamsUncached(candidate, movie, title, type, episode
           title: `NguonC • ${server.server_name || "Server"}${ep.name && !/^full$/i.test(String(ep.name).trim()) ? ` • ${ep.name}` : ""}`,
           url,
           behaviorHints: {
-            filename: `${String(candidate.slug || displayName || "nguonc-stream").replace(/[^\\w.-]+/g, "-")}.m3u8`,
+            filename: `${String(candidate.slug || displayName || "nguonc-stream").replace(/[^\w.-]+/g, "-")}.m3u8`,
             proxyHeaders: { request: {
               "User-Agent": NGUONC_UA,
               "Referer": referer,
