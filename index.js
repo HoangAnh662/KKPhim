@@ -1007,11 +1007,14 @@ async function buildNguonCStreamsUncached(candidate, movie, title, type, episode
           name: displayName,
           title: `NguonC • ${server.server_name || "Server"}${ep.name && !/^full$/i.test(String(ep.name).trim()) ? ` • ${ep.name}` : ""}`,
           url,
-          behaviorHints: { proxyHeaders: { request: {
-            "User-Agent": NGUONC_UA,
-            "Referer": referer,
-            "Origin": new URL(referer).origin
-          } } }
+          behaviorHints: {
+            filename: `${String(candidate.slug || displayName || "nguonc-stream").replace(/[^\\w.-]+/g, "-")}.m3u8`,
+            proxyHeaders: { request: {
+              "User-Agent": NGUONC_UA,
+              "Referer": referer,
+              "Origin": new URL(referer).origin
+            } }
+          }
         }];
       }
       if (embed && /^https?:\/\//i.test(embed)) {
