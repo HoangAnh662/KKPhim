@@ -31,7 +31,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: kkphim-catalog-audit-\${{ github.run_id }}
+          name: kkphim-catalog-audit-${{ github.run_id }}
           path: reports/
           if-no-files-found: warn
           retention-days: 30
