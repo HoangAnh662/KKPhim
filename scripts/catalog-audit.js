@@ -47,10 +47,11 @@ function getItems(payload) {
   return [];
 }
 function idsOf(movie) {
-  const tmdb = movie?.tmdb || {};
-  const imdb = movie?.imdb || {};
+  const tmdb = movie?.tmdb && typeof movie.tmdb === "object" ? movie.tmdb : {};
+  const imdb = movie?.imdb && typeof movie.imdb === "object" ? movie.imdb : {};
+  const imdbValue = typeof movie?.imdb === "string" ? movie.imdb : null;
   return {
-    imdb: movie?.imdb_id || movie?.imdb || movie?.imdbId || tmdb?.imdb_id || imdb?.id || null,
+    imdb: movie?.imdb_id || imdbValue || movie?.imdbId || tmdb?.imdb_id || imdb?.id || imdb?.imdb_id || null,
     tmdb: tmdb?.id || movie?.tmdb_id || movie?.tmdbId || null
   };
 }
