@@ -2,6 +2,8 @@ name: KKPhim catalog audit
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: "30 3 * * *"
   push:
     branches:
       - test/catalog-audit-20261209
