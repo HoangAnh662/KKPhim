@@ -1,0 +1,36 @@
+name: KKPhim catalog audit
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "30 3 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Run catalog and stream audit
+        env:
+          ADDON_BASE: https://kkphim-stremio-addon-ymoc.onrender.com
+          SOURCE_BASE: https://phimapi.com
+          AUDIT_LIMIT: "6"
+          REQUEST_TIMEOUT_MS: "18000"
+        run: node scripts/catalog-audit.js
+      - name: Upload audit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kkphim-catalog-audit-\${{ github.run_id }}
+          path: reports/
+          if-no-files-found: warn
+          retention-days: 30
