@@ -2019,9 +2019,12 @@ app.get("/nguonc-hls/:sessionId.m3u8", async (req, res) => {
   try {
     const response = await nguoncHttp2(session.playlist, {
       timeout: 20000,
+      // The embed's playlist endpoint expects the browser's embed Referer.
+      // Unlike the bootstrap POST, the upstream player does not send Origin here.
       headers: {
         "referer": session.referer,
-        "origin": new URL(session.referer).origin
+        "accept": "*/*",
+        "accept-language": "vi,en;q=0.9"
       },
       cookieJar: session.cookieJar
     });
