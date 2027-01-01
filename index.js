@@ -4,7 +4,6 @@ const express = require("express");
 const axios = require("axios");
 const http2 = require("http2");
 const crypto = require("crypto");
-const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { spawn } = require("child_process");
