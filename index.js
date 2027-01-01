@@ -10,6 +10,7 @@ const API = "https://phimapi.com";
 // Small in-memory cache: reduces repeated API round-trips and coalesces
 // simultaneous requests for the same resource. Failed requests are not cached.
 const responseCache = new Map();
+const nguoncHlsSessions = new Map();
 const missingKkphimSlugs = new Map();
 const KKPHIM_MISSING_TTL_MS = 15 * 60_000;
 
@@ -837,12 +838,23 @@ async function extractNguonCEmbed(embed, slug, moviePageUrl = "") {
           playlist = JSON.parse(issue.text)?.playlist || "";
         }
         if (playlist && /^https?:\/\//i.test(playlist)) {
-          // Return the HLS master URL directly. Stremio/player selects the
-          // rendition; KKPhim no longer downloads the playlist just to build
-          // separate quality entries.
-          console.log(`[KKPHIM_PERF] nguonc-embed slug=${slug} shell=${shellMs}ms bootstrap=${bootstrapMs}ms playlistProbe=skipped`);
-          console.log(`NguonC bootstrap ${playlistFormat} returned master playlist for ${slug}`);
-          return { url: playlist, referer: embed };
+          // NguonC aesgcm-v2 returns an encrypted HLS playlist. Serve a
+          // short-lived addon URL so the playlist can be decrypted before
+          // Stremio parses it; media segment URLs are made absolute below.
+          const hashMatch = embed.match(/[?&]hash=([0-9a-f]+)/i);
+          const videoHash = String(opened?.video || hashMatch?.[1] || "");
+          const sessionId = crypto.randomBytes(18).toString("hex");
+          nguoncHlsSessions.set(sessionId, {
+            playlist,
+            referer: embed,
+            videoHash,
+            expiresAt: Date.now() + 3 * 60 * 60_000
+          });
+          console.log(`[KKPHIM_PERF] nguonc-embed slug=${slug} shell=${shellMs}ms bootstrap=${bootstrapMs}ms playlistProxy=created encryptedHash=${Boolean(videoHash)}`);
+          return {
+            url: `https://kkphim-hoang-anh.onrender.com/nguonc-hls/${sessionId}.m3u8`,
+            referer: embed
+          };
         }
         if (opened?.turnstileEnabled) {
           console.log("NguonC bootstrap requires Turnstile verification");
@@ -1980,6 +1992,63 @@ return { streams };
 const port = process.env.PORT || 7000;
 
 const app = express();
+
+// Decrypt NguonC's AES-GCM HLS playlist before returning it to Stremio.
+// Segment URLs are resolved against the signed playlist URL and remain
+// protected by the embed Referer supplied in stream behaviorHints.
+app.get("/nguonc-hls/:sessionId.m3u8", async (req, res) => {
+  const session = nguoncHlsSessions.get(req.params.sessionId);
+  if (!session || session.expiresAt <= Date.now()) {
+    nguoncHlsSessions.delete(req.params.sessionId);
+    return res.status(410).type("text/plain").send("NguonC playlist session expired");
+  }
+  try {
+    const response = await axios.get(session.playlist, {
+      timeout: 20000,
+      responseType: "text",
+      maxContentLength: 4 * 1024 * 1024,
+      headers: {
+        "User-Agent": NGUONC_UA,
+        "Accept": "*/*",
+        "Referer": session.referer
+      }
+    });
+    let playlistText = String(response.data || "");
+    if (playlistText.includes("#ENC-AESGCM")) {
+      if (!session.videoHash) throw new Error("NguonC encrypted playlist has no video hash");
+      const ivMatch = playlistText.match(/#ENC-AESGCM[^\\r\\n]*?iv=([0-9a-f]{24})/i);
+      const dataLine = playlistText.split(/\\r?\\n/).map(line => line.trim()).find(line => line && !line.startsWith("#"));
+      if (!ivMatch || !dataLine) throw new Error("NguonC encrypted playlist format is invalid");
+      const key = crypto.createHmac("sha256", Buffer.from("stream-derive-v1", "utf8"))
+        .update(session.videoHash, "utf8").digest();
+      const packed = Buffer.from(dataLine, "base64");
+      if (packed.length < 17) throw new Error("NguonC encrypted playlist payload is too short");
+      const decipher = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(ivMatch[1], "hex"));
+      decipher.setAuthTag(packed.subarray(packed.length - 16));
+      playlistText = Buffer.concat([
+        decipher.update(packed.subarray(0, packed.length - 16)),
+        decipher.final()
+      ]).toString("utf8");
+    }
+    const playlistUrl = new URL(session.playlist);
+    playlistText = playlistText.split(/\\r?\\n/).map(line => {
+      const trimmed = line.trim();
+      if (!trimmed) return line;
+      if (!trimmed.startsWith("#")) {
+        try { return new URL(trimmed, playlistUrl).toString(); } catch { return line; }
+      }
+      return line.replace(/URI="([^"]+)"/g, (match, uri) => {
+        try { return `URI="${new URL(uri, playlistUrl).toString()}"`; } catch { return match; }
+      });
+    }).join("\\n");
+    res.set("Content-Type", "application/vnd.apple.mpegurl");
+    res.set("Cache-Control", "no-store");
+    res.send(playlistText);
+  } catch (error) {
+    console.log(`NguonC playlist proxy failed: ${error.message}`);
+    res.status(502).type("text/plain").send("NguonC playlist could not be prepared");
+  }
+});
 
 // =====================
 // TRANG CẤU HÌNH KKPHIM
