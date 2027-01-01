@@ -4,6 +4,9 @@ const express = require("express");
 const axios = require("axios");
 const http2 = require("http2");
 const crypto = require("crypto");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
 const { spawn } = require("child_process");
 const API = "https://phimapi.com";
 
@@ -682,12 +685,13 @@ async function nguoncGet(path, timeout = 6000) {
   });
 }
 
-async function nguoncHttp2(url, { method = "GET", headers = {}, body = "", timeout = 9000, redirects = 2 } = {}) {
+async function nguoncHttp2(url, { method = "GET", headers = {}, body = "", timeout = 9000, redirects = 2, cookieJar = "" } = {}) {
   const target = new URL(url);
   const args = ["--http2", "--compressed", "-sS", "-D", "-", "-o", "-", "-w", "\n__KKPHIM_STATUS__%{http_code}", "--max-time", String(Math.ceil(timeout / 1000))];
   if (method !== "GET") args.push("-X", method);
   const mergedHeaders = { "User-Agent": NGUONC_UA, "Accept": "*/*", ...headers };
   for (const [key, value] of Object.entries(mergedHeaders)) args.push("-H", `${key}: ${value}`);
+  if (cookieJar) args.push("--cookie", cookieJar, "--cookie-jar", cookieJar);
   if (body) args.push("--data-binary", body);
   args.push(url);
 
@@ -747,7 +751,7 @@ async function nguoncHttp2(url, { method = "GET", headers = {}, body = "", timeo
   if ([301, 302, 303, 307, 308].includes(status) && responseHeaders.location && redirects > 0) {
     const next = new URL(responseHeaders.location, target).toString();
     const nextMethod = statusRedirectMethod(status, method);
-    return nguoncHttp2(next, { method: nextMethod, headers, body: status === 303 || nextMethod === "GET" ? "" : body, timeout, redirects: redirects - 1 });
+    return nguoncHttp2(next, { method: nextMethod, headers, body: status === 303 || nextMethod === "GET" ? "" : body, timeout, redirects: redirects - 1, cookieJar });
   }
   if (status < 200 || status >= 300) throw new Error(`HTTP/2 ${status}: ${responseBody.slice(0, 500)}`);
   return { status, text: responseBody, headers: responseHeaders };
@@ -778,9 +782,12 @@ async function extractNguonCEmbed(embed, slug, moviePageUrl = "") {
     const movieUrl = (typeof moviePageUrl === "string" && moviePageUrl.startsWith("http")) ? moviePageUrl : `https://phim.nguonc.com/phim/${encodeURIComponent(slug)}`;
     const movieOrigin = new URL(movieUrl).origin;
     const embedStartedAt = Date.now();
+    // Preserve the embed session cookie across shell, bootstrap and playlist requests.
+    const cookieJar = path.join(os.tmpdir(), `kkphim-nguonc-${crypto.randomBytes(12).toString("hex")}.cookies`);
     const shell = await nguoncHttp2(embed, {
       headers: { "referer": movieUrl },
-      timeout: 10000
+      timeout: 10000,
+      cookieJar
     });
     const shellMs = Date.now() - embedStartedAt;
     const bootstrapMatch = shell.text.match(/<script[^>]+id=["']stream-bootstrap["'][^>]*>([\s\S]*?)<\/script>/i);
@@ -808,11 +815,17 @@ async function extractNguonCEmbed(embed, slug, moviePageUrl = "") {
           method: "POST",
           headers: {
             "content-type": "application/json",
+            "accept": "application/json",
+            "accept-language": "vi,en;q=0.9",
+            "sec-fetch-dest": "empty",
+            "sec-fetch-mode": "cors",
+            "sec-fetch-site": "same-origin",
             "origin": origin,
             "referer": embed
           },
           body: postBody,
-          timeout: 10000
+          timeout: 10000,
+          cookieJar
         });
         const bootstrapMs = Date.now() - bootstrapStartedAt;
         let opened = decryptNguonCBootstrap(JSON.parse(posted.text), apiUrl);
@@ -821,7 +834,7 @@ async function extractNguonCEmbed(embed, slug, moviePageUrl = "") {
           const issueStartedAt = Date.now();
           const issue = await nguoncHttp2(apiUrl, {
             method: "POST",
-            headers: { "content-type": "application/json", "origin": origin, "referer": embed },
+            headers: { "content-type": "application/json", "accept": "application/json", "origin": origin, "referer": embed },
             body: JSON.stringify({
               action: "issue",
               bootstrap: opened.bootstrap,
@@ -831,7 +844,8 @@ async function extractNguonCEmbed(embed, slug, moviePageUrl = "") {
               pretty_url: true,
               path_chunks: true
             }),
-            timeout: 10000
+            timeout: 10000,
+            cookieJar
           });
           const issueMs = Date.now() - issueStartedAt;
           console.log(`[KKPHIM_PERF] nguonc-embed slug=${slug} shell=${shellMs}ms bootstrap=${bootstrapMs}ms issue=${issueMs}ms`);
@@ -848,6 +862,7 @@ async function extractNguonCEmbed(embed, slug, moviePageUrl = "") {
             playlist,
             referer: embed,
             videoHash,
+            cookieJar,
             expiresAt: Date.now() + 3 * 60 * 60_000
           });
           console.log(`[KKPHIM_PERF] nguonc-embed slug=${slug} shell=${shellMs}ms bootstrap=${bootstrapMs}ms playlistProxy=created encryptedHash=${Boolean(videoHash)}`);
@@ -2008,7 +2023,8 @@ app.get("/nguonc-hls/:sessionId.m3u8", async (req, res) => {
       headers: {
         "referer": session.referer,
         "origin": new URL(session.referer).origin
-      }
+      },
+      cookieJar: session.cookieJar
     });
     let playlistText = String(response.text || "");
     if (playlistText.includes("#ENC-AESGCM")) {
