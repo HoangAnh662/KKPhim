@@ -788,7 +788,10 @@ async function extractNguonCEmbed(embed, slug, moviePageUrl = "") {
       const apiUrl = bootstrapMeta.api;
       if (!apiUrl || new URL(apiUrl).origin !== origin) throw new Error("Invalid bootstrap API URL");
 
-      for (const playlistFormat of ["hls", "aesgcm-v2"]) {
+      // NguonC bootstrap currently rejects the native "hls" request with 403 native_unsupported.
+      // Request the supported encrypted HLS v2 grant directly; a failed request
+      // must not abort before trying the supported format.
+      for (const playlistFormat of ["aesgcm-v2"]) {
         const postBody = JSON.stringify({
           action: "bootstrap",
           referrer: movieUrl,
