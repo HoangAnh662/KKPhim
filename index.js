@@ -2003,17 +2003,14 @@ app.get("/nguonc-hls/:sessionId.m3u8", async (req, res) => {
     return res.status(410).type("text/plain").send("NguonC playlist session expired");
   }
   try {
-    const response = await axios.get(session.playlist, {
+    const response = await nguoncHttp2(session.playlist, {
       timeout: 20000,
-      responseType: "text",
-      maxContentLength: 4 * 1024 * 1024,
       headers: {
-        "User-Agent": NGUONC_UA,
-        "Accept": "*/*",
-        "Referer": session.referer
+        "referer": session.referer,
+        "origin": new URL(session.referer).origin
       }
     });
-    let playlistText = String(response.data || "");
+    let playlistText = String(response.text || "");
     if (playlistText.includes("#ENC-AESGCM")) {
       if (!session.videoHash) throw new Error("NguonC encrypted playlist has no video hash");
       const ivMatch = playlistText.match(/#ENC-AESGCM[^\\r\\n]*?iv=([0-9a-f]{24})/i);
